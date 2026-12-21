@@ -1,0 +1,11 @@
+services:
+  - type: web
+    name: manchmake
+    runtime: python
+    plan: free
+    buildCommand: "true"
+    startCommand: python -u market_news.py --site
+    healthCheckPath: /health
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.13.5

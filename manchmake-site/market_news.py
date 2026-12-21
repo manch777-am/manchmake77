@@ -1,0 +1,830 @@
+#!/usr/bin/env python3
+"""
+market_news.py - gathers US stock market news from several RSS feeds
+into a single page (market_news.html), newest first.
+While it runs, the page can also search the news of any company by name or
+stock number (Xunce, 3317, Tesla...). The search page is only visible on this computer.
+
+Usage:
+    python market_news.py                 # build the page once
+    python market_news.py --open          # build and open in the browser
+    python market_news.py --watch 5       # rebuild every 5 minutes (Ctrl+C to stop)
+    python market_news.py --site          # run as a public web site (port from $PORT)
+    python market_news.py --lang hy       # open in Armenian (ru = Russian, en = original)
+
+Needs only Python 3.8+ (no extra packages).
+"""
+import argparse
+import html
+import json
+import os
+import re
+import sys
+import threading
+import time
+import webbrowser
+import xml.etree.ElementTree as ET
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, quote, urlencode, urlsplit
+from urllib.request import Request, urlopen
+
+# ---------------------------------------------------------------- settings
+# Add or remove feeds freely. Format: "Display name": "RSS URL".
+# Feed URLs sometimes change; a broken feed is reported and skipped.
+FEEDS = {
+    "CNBC Finance": "https://www.cnbc.com/id/10000664/device/rss/rss.html",
+    "CNBC Top News": "https://www.cnbc.com/id/100003114/device/rss/rss.html",
+    "MarketWatch": "https://feeds.content.dowjones.io/public/rss/mw_realtimeheadlines",
+    "Yahoo Finance": ("https://feeds.finance.yahoo.com/rss/2.0/headline"
+                      "?s=%5EGSPC,NVDA,AAPL,MSFT,TSLA&region=US&lang=en-US"),
+    "Seeking Alpha": "https://seekingalpha.com/market_currents.xml",
+    "Investing.com": "https://www.investing.com/rss/news.rss",
+    "Federal Reserve": "https://www.federalreserve.gov/feeds/press_all.xml",
+}
+
+# Tickers you care about: matching headlines get highlighted.
+# Format: "TICKER": ["other names to recognise", ...] (the list may be empty).
+WATCHLIST = {
+    "NVDA": ["Nvidia"],
+    "AAPL": ["Apple"],
+    "MSFT": ["Microsoft"],
+    "TSLA": ["Tesla"],
+    "AMZN": ["Amazon"],
+    "GOOGL": ["GOOG", "Google", "Alphabet"],
+    "META": ["Meta", "Facebook"],
+    "SPY": [],
+    "QQQ": [],
+}
+
+# Phrases that contain a company name but are about something else.
+NOT_COMPANY = ["Apple Hospitality", "Big Apple", "Amazon rainforest"]
+
+# "Fed & macro" mark: interest rates, inflation, jobs. Matched against the English title.
+MACRO_PATTERNS = [
+    r"\b(?-i:Fed)\b", r"\bFederal Reserve\b", r"\bFOMC\b", r"\bFederal Open Market Committee\b",
+    r"\bPowell\b", r"\bWarsh\b",
+    r"\bcentral banks?\b", r"\b(?-i:ECB|BOJ|BoJ|BOE|BoE)\b", r"\bBank of (England|Japan|Canada)\b",
+    r"\b(interest|mortgage|borrowing|policy|benchmark|discount) rates?\b",
+    r"\brate[- ](cuts?|hikes?|decisions?|increases?|pause)\b",
+    r"\b(cuts?|raises?|hikes?|holds?) (interest )?rates\b",
+    r"\b(treasury|bond) yields?\b", r"\btreasury yields?\b",
+    r"\b(in|de|dis|stag)flation(ary)?\b", r"\b(?-i:CPI|PPI|PCE)\b",
+    r"\b(consumer|producer|wholesale) prices?\b",
+    r"\bjobs? (report|data|market|growth|openings|numbers)\b", r"\bjobless\b",
+    r"\b(non-?farm )?payrolls?\b", r"\b(un)?employment (rate|report|data|cost)\b",
+    r"\bunemployment\b", r"\blabou?r market\b", r"\b(?-i:JOLTS)\b", r"\bwage growth\b",
+]
+
+# "Hide minor news" option: routine headlines. Watchlist and macro news are never minor.
+MINOR_PATTERNS = [
+    # dividends (cut or suspended dividends are real news, so they stay)
+    r"\b(declares?|announces?|raises?|increases?|hikes?|boosts?|pays?|maintains?)\b.*"
+    r"\b(dividends?|distributions?)\b",
+    r"\bex-dividend\b", r"\b(monthly|quarterly|special|interim) (cash )?dividend\b",
+    # appointments and departures
+    r"\b(appoints?|appointed|names?|named|hires?|taps?|promotes?|elects?)\b.*"
+    r"\b(CEO|CFO|COO|CTO|[ES]?VP|chief|president|chair(man|woman|person)?|directors?|officer|head)\b",
+    r"\b(CEO|CFO|COO|CTO|chief \w+ officer|chair(man|woman)?|president)\b.*"
+    r"\b(steps? down|to retire|retires|resigns?|to depart)\b",
+    r"\b(joins?|appointed to|elected to)\b.*\bboard\b",
+    # routine company and legal notices
+    r"\b(prices|announces pricing of|files for|launches)\b.*\b(offering|senior notes)\b",
+    r"\bto (present|participate) (at|in)\b", r"\b(annual|shareholder) meeting\b",
+    r"\b(schedules?|to (host|hold|report|release))\b.*\b(conference call|webcast|results)\b",
+    r"\b(class action|investor alert|shareholder alert|law firm)\b",
+    r"\benforcement actions?\b", r"\bapproval of (the )?(application|notice|proposal)s?\b",
+]
+
+MAX_ITEMS = 250          # how many headlines to show
+MAX_FOUND = 40           # how many headlines a company search shows
+BATCH = 25               # headlines translated with one request
+PORT = 8765              # local address of the page: http://127.0.0.1:8765/
+TIMEOUT = 15             # seconds per feed
+OUTPUT = Path(__file__).with_name("market_news.html")
+CACHE_FILE = Path(__file__).with_name("translate_cache.json")
+
+# Languages on the page's switch, in this order: "ru" = Russian, "hy" = Armenian,
+# "en" = original English. Each extra language makes the first run a little longer.
+PAGE_LANGS = ["ru", "hy", "en"]
+# The language the page opens in the first time; after that it remembers your choice.
+DEFAULT_LANG = "ru"
+# -----------------------------------------------------------------------
+
+
+def local(tag):
+    return tag.rsplit("}", 1)[-1]
+
+
+def parse_date(text):
+    if not text:
+        return None
+    text = text.strip()
+    try:
+        dt = parsedate_to_datetime(text)
+    except (TypeError, ValueError):
+        try:
+            dt = datetime.fromisoformat(text.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt
+
+
+def parse_feed(source, data):
+    """Parse RSS or Atom bytes into a list of dicts."""
+    root = ET.fromstring(data)
+    items = []
+    for el in root.iter():
+        if local(el.tag) not in ("item", "entry"):
+            continue
+        title = link = date = None
+        for child in el:
+            name = local(child.tag)
+            if name == "title":
+                title = (child.text or "").strip()
+            elif name == "link":
+                link = (child.get("href") or child.text or "").strip() or link
+            elif name in ("pubDate", "published", "updated", "date"):
+                date = date or parse_date(child.text)
+        if title and link and link.startswith(("http://", "https://")):
+            items.append({"source": source, "title": title, "link": link, "date": date})
+    return items
+
+
+def fetch(source_url):
+    source, url = source_url
+    req = Request(url, headers={"User-Agent": "Mozilla/5.0 (market-news-script)"})
+    try:
+        with urlopen(req, timeout=TIMEOUT) as resp:
+            return source, parse_feed(source, resp.read()), None
+    except Exception as exc:  # report and keep going
+        return source, [], f"{type(exc).__name__}: {exc}"
+
+
+def collect():
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        results = list(pool.map(fetch, FEEDS.items()))
+    items, errors = [], []
+    for source, feed_items, error in results:
+        if error:
+            errors.append((source, error))
+        items += feed_items
+    return newest(items, MAX_ITEMS), errors
+
+
+def newest(items, limit):
+    """Drops repeated headlines and sorts, newest first."""
+    unique = {}
+    for it in items:
+        unique.setdefault(re.sub(r"\W+", "", it["title"].lower()), it)
+    epoch = datetime(1970, 1, 1, tzinfo=timezone.utc)
+    return sorted(unique.values(), key=lambda i: i["date"] or epoch, reverse=True)[:limit]
+
+
+CACHE_LOCK = threading.Lock()
+
+
+def load_cache():
+    try:
+        return json.loads(CACHE_FILE.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+
+
+def translate_text(text, lang, source="en"):
+    """Free, unofficial Google Translate endpoint (no key needed). Keeps line breaks."""
+    url = ("https://translate.googleapis.com/translate_a/single?client=gtx"
+           f"&sl={source}&tl={lang}&dt=t")
+    req = Request(url, data=urlencode({"q": text}).encode("ascii"),
+                  headers={"User-Agent": "Mozilla/5.0"})
+    with urlopen(req, timeout=TIMEOUT) as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+    return "".join(part[0] for part in data[0] if part and part[0])
+
+
+def translate_batch(titles, lang):
+    """Translates several headlines with one request, one per line."""
+    lines = translate_text("\n".join(" ".join(t.split()) for t in titles), lang).split("\n")
+    if len(lines) == len(titles):
+        return [line.strip() for line in lines]
+    if len(titles) == 1:
+        return [" ".join(lines)]
+    half = len(titles) // 2  # the lines got mixed up: try smaller groups
+    return translate_batch(titles[:half], lang) + translate_batch(titles[half:], lang)
+
+
+def translate_items(items, lang):
+    """Fills it['tr'][lang]; already-translated headlines come from a local cache."""
+    cache = load_cache()
+    todo = list(dict.fromkeys(
+        it["title"] for it in items if f"{lang}|{it['title']}" not in cache))
+
+    new, problem = {}, ""
+    for start in range(0, len(todo), BATCH):
+        group = todo[start:start + BATCH]
+        try:
+            new.update((f"{lang}|{title}", tr)
+                       for title, tr in zip(group, translate_batch(group, lang)) if tr)
+        except Exception as exc:  # do not insist; the next update tries again
+            problem = f" ({type(exc).__name__}: {exc})"
+            break
+    failed = len(todo) - len(new)
+    with CACHE_LOCK:  # re-read: another thread may have saved translations meanwhile
+        cache = {**cache, **load_cache(), **new}
+        try:
+            CACHE_FILE.write_text(
+                json.dumps(dict(list(cache.items())[-5000:]), ensure_ascii=False),
+                encoding="utf-8")
+        except OSError:
+            pass
+    for it in items:
+        it.setdefault("tr", {})[lang] = cache.get(f"{lang}|{it['title']}")
+    if failed:
+        print(f"   ! {failed} headlines could not be translated to {lang} (shown in English){problem}")
+
+
+def compile_watchlist():
+    """Ticker -> regex. Names match as whole words, as written or in capitals."""
+    out = {}
+    for ticker, names in WATCHLIST.items():
+        words = {ticker}
+        for name in names:
+            words.update((name, name.upper()))
+        alts = "|".join(re.escape(w) for w in sorted(words, key=len, reverse=True))
+        out[ticker] = re.compile(rf"(?<!\w)(?:{alts})(?!\w)")
+    return out
+
+
+WATCH_RE = compile_watchlist()
+NOT_COMPANY_RE = re.compile("|".join(map(re.escape, NOT_COMPANY)) or r"(?!)", re.I)
+MACRO_RE = re.compile("|".join(MACRO_PATTERNS), re.I)
+MINOR_RE = re.compile("|".join(MINOR_PATTERNS), re.I)
+# The Fed's own press releases always name the Fed, but many are about bank supervision or
+# payment services. For them the Fed's name alone is not enough to count as macro news.
+FED_PRESS_RE = re.compile(r"^Federal Reserve (Board|announces|issues|releases)\b", re.I)
+FED_NAME_RE = re.compile(r"\bFederal Reserve\b|\bFed\b")
+
+
+def tickers_in(title):
+    title = NOT_COMPANY_RE.sub(" ", title)
+    return [t for t, rx in WATCH_RE.items() if rx.search(title)]
+
+
+def classify(title):
+    """Returns (tickers, is_macro, is_minor) for an original English headline."""
+    hits = tickers_in(title)
+    text = FED_NAME_RE.sub(" ", title) if FED_PRESS_RE.search(title) else title
+    macro = bool(MACRO_RE.search(text))
+    minor = not hits and not macro and bool(MINOR_RE.search(title))
+    return hits, macro, minor
+
+
+# ------------------------------------------------------- company search
+# Words that are not the company's own name ("Micron Technology, Inc." -> "Micron").
+GENERIC_WORDS = set("""inc incorporated corp corporation co company ltd limited plc llc lp sa ag se nv
+ab asa spa holding holdings group technology technologies tech platforms international class
+a b c h r common stock shares adr ads""".split())
+NUMBER_EXCHANGES = {"HK": "SEHK|HKEX|HKG|HKSE"}  # how headlines write "SEHK:3317"
+
+
+def get_json(url):
+    req = Request(url, headers={"User-Agent": "Mozilla/5.0"})
+    with urlopen(req, timeout=TIMEOUT) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+def find_companies(text):
+    """Looks a name or stock number up; returns [{symbol, name, short, exch}], best first."""
+    if re.fullmatch(r"0\d{4}", text):  # Hong Kong style 03317 -> 3317.HK
+        text = f"{int(text):04d}.HK"
+    data = get_json("https://query1.finance.yahoo.com/v1/finance/search"
+                    f"?quotesCount=8&newsCount=0&q={quote(text)}")
+    found = [{"symbol": x["symbol"], "name": x.get("longname") or x.get("shortname") or x["symbol"],
+              "short": x.get("shortname") or "", "exch": x.get("exchDisp") or ""}
+             for x in data.get("quotes", [])
+             if x.get("symbol") and x.get("quoteType") in ("EQUITY", "ETF", "INDEX", "CRYPTOCURRENCY")]
+    found.sort(key=lambda c: c["symbol"].upper() != text.upper())  # exact symbol first
+    return found
+
+
+LETTERS = {**dict(zip("абвгдезийклмнопрстуфыэ", "abvgdeziyklmnoprstufye")),
+           "ё": "e", "ж": "zh", "х": "h", "ц": "ts", "ч": "ch", "ш": "sh", "щ": "sch",
+           "ю": "yu", "я": "ya", "ъ": "", "ь": "",
+           **dict(zip("աբգդեզէըթիլխծկհձղճմյնոպջռսվտրցւփքօֆ",
+                      "abgdezeetilhtkhdgcmynopjrsvtrcupkof")),
+           "ժ": "zh", "շ": "sh", "չ": "ch", "և": "ev"}
+
+
+def find_foreign(typed):
+    """A name typed in Russian or Armenian: by its sound (тесла -> tesla), then translated."""
+    sound = "".join(LETTERS.get(c, c) for c in typed.lower().replace("ու", "u"))
+    if sound.isascii():
+        found = find_companies(sound)
+        if found:
+            return sound, found
+    english = translate_text(typed, "en", source="auto").strip()
+    return english, find_companies(english)
+
+
+def core_name(name):
+    words = re.sub(r"\.com\b", "", name, flags=re.I).replace(",", " ").split()
+    if len(words) > 1 and words[0].lower() == "the":
+        words = words[1:]
+    while len(words) > 1 and (words[-1].lower().replace(".", "") in GENERIC_WORDS
+                              or not re.search(r"\w", words[-1])):
+        words.pop()
+    return " ".join(words)
+
+
+def company_terms(company, typed):
+    """Names under which headlines mention the company."""
+    symbol = company["symbol"]
+    root = symbol.split(".")[0]
+    name, short = core_name(company["name"]), core_name(company["short"])
+    terms = [name]
+    if short and re.search(rf"\b{re.escape(short)}\b", company["name"], re.I):
+        terms.append(short)  # "XUNCE" for "Shenzhen Xunce Technology"
+    first = name.split()[0]
+    if re.search(r"[a-z][A-Z]|[A-Z]{2}[a-z]", first):
+        terms.append(first)  # "JPMorgan" for "JPMorgan Chase"
+    terms += WATCHLIST.get(symbol, [])
+    if (len(typed) >= 3 and typed.isascii() and re.search(r"[A-Za-z]", typed)
+            and typed.upper() not in (symbol.upper(), root.upper())):
+        terms.append(typed)
+    unique = {}
+    for term in terms:
+        unique.setdefault(term.lower(), term)
+    return list(unique.values())
+
+
+def mention_regex(terms, symbol):
+    """Matches headlines that mention the company by name or by stock symbol."""
+    parts = []
+    for term in terms:  # the first letter must be a capital: "Target", not "target"
+        first = "".join({term[0], term[0].upper()} if term != term.lower() else {term[0].upper()})
+        parts.append(rf"(?<!\w)[{re.escape(first)}](?i:{re.escape(term[1:])})(?!\w)")
+    root, _, suffix = symbol.partition(".")
+    if root.isdigit():
+        num = "0*" + root.lstrip("0")
+        parts += [rf"\({num}\)", rf"(?<!\w){num}\.{re.escape(suffix)}(?!\w)"]
+        if suffix in NUMBER_EXCHANGES:
+            parts.append(rf"(?:{NUMBER_EXCHANGES[suffix]}):\s*{num}(?!\d)")
+    elif len(root) >= 2:
+        parts.append(rf"(?<![\w.]){re.escape(root)}(?!\w)")
+    return re.compile("|".join(parts))
+
+
+def google_news(terms, extra=""):
+    query = "(" + " OR ".join(f'"{t}"' for t in terms) + ")" + extra
+    url = f"https://news.google.com/rss/search?hl=en-US&gl=US&ceid=US:en&q={quote(query)}"
+    _, items, error = fetch(("Google News", url))
+    for it in items:  # "Headline - Publisher"
+        title, sep, publisher = it["title"].rpartition(" - ")
+        if sep and title:
+            it["title"], it["source"] = title, publisher
+    return items, error
+
+
+def search_company(typed, known=()):
+    """Returns (info, items, errors) with the news of one company only."""
+    errors, found = [], []
+    try:
+        if typed.isascii():
+            found = find_companies(typed)
+        else:
+            typed, found = find_foreign(typed)
+    except Exception as exc:
+        errors.append(("Company search", f"{type(exc).__name__}: {exc}"))
+    if found:
+        best = found[0]
+        terms = company_terms(best, typed)
+        mention = mention_regex(terms, best["symbol"])
+        # words like "stock" keep other meanings of names such as Apple or Target away
+        batches = [google_news(terms, " (stock OR shares OR company OR earnings)")]
+        if len(batches[0][0]) < 60:  # a rarely covered company: take everything about it
+            batches[0][0].extend(google_news(terms)[0])
+        _, items, error = fetch(("Yahoo Finance", "https://feeds.finance.yahoo.com/rss/2.0/headline"
+                                 f"?s={quote(best['symbol'])}&region=US&lang=en-US"))
+        batches.append((items, error))
+    else:
+        best, terms = {"symbol": "", "name": typed, "exch": ""}, [typed]
+        mention = re.compile(rf"(?<!\w){re.escape(typed)}(?!\w)", re.I)
+        batches = [google_news(terms)]
+    for (_, error), source in zip(batches, ("Google News", "Yahoo Finance")):
+        if error:
+            errors.append((source, error))
+    items = [{k: v for k, v in it.items() if k != "tr"} for it in known]
+    for batch, _ in batches:
+        items += batch
+    items = [it for it in items if mention.search(NOT_COMPANY_RE.sub(" ", it["title"]))]
+    return {**best, "others": found[1:6]}, newest(items, MAX_FOUND), errors
+
+
+# Page texts. The page has a switch between the translation language and English.
+UI = {
+    "en": {"name": "English", "title": "US Market News", "updated": "Updated",
+           "count": "headlines", "refresh": "page refreshes every 5 min",
+           "ph": "Company or number (e.g. Xunce, 3317, NVDA)", "watch": "watchlist only",
+           "macro": "Fed & macro only", "minor": "hide minor news",
+           "badge": "Fed & macro", "failed": "Feeds that failed",
+           "go": "Search", "wait": "Searching...", "back": "All news",
+           "others": "Other matches:", "none": "No news found.",
+           "hint": "Not in the current list. Press Search to look for this company's news."},
+    "ru": {"name": "Русский", "title": "Новости рынка США", "updated": "Обновлено",
+           "count": "новостей", "refresh": "страница обновляется каждые 5 мин",
+           "ph": "Компания или номер (например: Xunce, 3317, NVDA)", "watch": "только мои компании",
+           "macro": "только ФРС и макро", "minor": "скрыть мелкие новости",
+           "badge": "ФРС и макро", "failed": "Не загрузились источники",
+           "go": "Найти", "wait": "Ищу...", "back": "Все новости",
+           "others": "Другие совпадения:", "none": "Новостей не найдено.",
+           "hint": "В текущем списке нет. Нажмите «Найти», чтобы найти новости этой компании."},
+    "hy": {"name": "Հայերեն", "title": "ԱՄՆ շուկայի նորություններ", "updated": "Թարմացվել է",
+           "count": "նորություն", "refresh": "էջը թարմանում է 5 րոպեն մեկ",
+           "ph": "Ընկերություն կամ համար (օր.՝ Xunce, 3317, NVDA)", "watch": "միայն իմ ընկերությունները",
+           "macro": "միայն Fed և մակրո", "minor": "թաքցնել մանր նորությունները",
+           "badge": "Fed և մակրո", "failed": "Չբեռնված աղբյուրներ",
+           "go": "Գտնել", "wait": "Փնտրում եմ...", "back": "Բոլոր նորությունները",
+           "others": "Այլ համընկնումներ՝", "none": "Նորություն չգտնվեց։",
+           "hint": "Այս ցուցակում չկա։ Սեղմիր «Գտնել»՝ այդ ընկերության նորությունները փնտրելու համար։"},
+}
+
+
+def page_langs(lang):
+    """Languages on the switch; the opening language and English are always there."""
+    return list(dict.fromkeys([*PAGE_LANGS, lang or "en", "en"]))
+
+
+def show_date(date):
+    if not date:
+        return "--"
+    date = date.astimezone()
+    return date.strftime("%d.%m %H:%M" if date.year == datetime.now().year else "%d.%m.%Y")
+
+
+def stamp(date):
+    """Lets the page show the time in the visitor's own time zone."""
+    return f' data-ts="{int(date.timestamp() * 1000)}"' if date else ""
+
+
+def search_header(info, typed, lang, ui):
+    """The company found, other companies with a similar name or number, and the way back."""
+    def esc(text):
+        return html.escape(text, quote=True)
+    where = " &middot; ".join(esc(x) for x in (info["symbol"], info["exch"]) if x)
+    others = "".join(
+        f'<a class="chip" href="/search?q={quote(c["symbol"])}&amp;l={quote(lang)}">'
+        f'{esc(c["name"])} ({esc(c["symbol"])})</a>' for c in info["others"])
+    if others:
+        others = f'<div class="oth"><span data-i="others">{ui["others"]}</span> {others}</div>'
+    return (f'<a class="back" href="/">&larr; <span data-i="back">{ui["back"]}</span></a>'
+            f'<div class="co"><b>{esc(info["name"])}</b> <span>{where}</span></div>{others}')
+
+
+def render(items, errors, lang=None, search=None, typed=""):
+    """The news page, or with `search` (company info) the page of one company."""
+    lang = lang or "en"
+    # a language without its own page texts gets the English ones
+    texts = {c: UI.get(c, {**UI["en"], "name": c.upper()}) for c in page_langs(lang)}
+    ui = {k: html.escape(v) for k, v in texts[lang].items()}
+    buttons = "".join(
+        f'<button type="button" data-l="{html.escape(c, quote=True)}">{html.escape(v["name"])}</button>'
+        for c, v in texts.items()) if len(texts) > 1 else ""
+    ui_json = json.dumps(texts, ensure_ascii=False).replace("<", "\\u003c")
+    rows = []
+    n_watch = n_macro = n_minor = 0
+    for it in items:
+        hits, macro, minor = classify(it["title"])
+        n_watch += bool(hits)
+        n_macro += macro
+        n_minor += minor
+        when = show_date(it["date"])
+        badges = "".join(f'<span class="tk">{html.escape(t)}</span>' for t in hits)
+        if macro:
+            badges += '<span class="mc" data-i="badge">' + ui["badge"] + "</span>"
+        trs = {c: v for c, v in it.get("tr", {}).items() if v and v != it["title"]}
+        shown = trs.get(lang, it["title"])
+        attrs = "".join(f' data-t-{html.escape(c, quote=True)}="{html.escape(v, quote=True)}"'
+                        for c, v in trs.items())
+        hidden = " hidden" if shown == it["title"] else ""
+        orig = f'<div class="orig"{hidden}>{html.escape(it["title"])}</div>' if trs else ""
+        rows.append(
+            f'<li data-w="{int(bool(hits))}" data-m="{int(macro)}" data-n="{int(minor)}">'
+            f'<span class="t"{stamp(it["date"])}>{when}</span>'
+            f'<span class="s">{html.escape(it["source"])}</span>'
+            f'<a href="{html.escape(it["link"], quote=True)}" target="_blank" rel="noopener"{attrs}>'
+            f'{html.escape(shown)}</a>{badges}{orig}</li>'
+        )
+    err = "".join(f"<li>{html.escape(s)}: {html.escape(e)}</li>" for s, e in errors)
+    err_block = f'<details class="err"><summary><span data-i="failed">{ui["failed"]}</span> ({len(errors)})</summary><ul>{err}</ul></details>' if errors else ""
+    header = search_header(search, typed, lang, ui) if search else ""
+    empty = "none" if search else "hint"
+    updated = datetime.now().strftime("%d.%m.%Y %H:%M")
+    return f"""<!doctype html>
+<html lang="{html.escape(lang, quote=True)}"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="refresh" content="300">
+<title>{ui["title"]}</title>
+<style>
+:root{{--bg:#fff;--fg:#1a1a1a;--mut:#6b7280;--line:#e5e7eb;--acc:#0b6bcb;--tk:#fde68a;--tkfg:#78350f;--mc:#ddd6fe;--mcfg:#4c1d95}}
+@media(prefers-color-scheme:dark){{:root{{--bg:#111418;--fg:#e8e8e8;--mut:#9aa3af;--line:#2a2f36;--acc:#6cb2ff;--tk:#5b4a12;--tkfg:#fde68a;--mc:#3b2a6b;--mcfg:#ddd6fe}}}}
+body{{margin:0;background:var(--bg);color:var(--fg);font:15px/1.4 system-ui,sans-serif}}
+main{{max-width:900px;margin:0 auto;padding:16px}}
+h1{{font-size:20px;margin:0 0 4px}} .sub{{color:var(--mut);margin-bottom:12px}}
+.bar{{display:flex;gap:12px;align-items:center;margin-bottom:12px;flex-wrap:wrap}}
+input[type=search]{{flex:1;min-width:180px;padding:8px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--fg)}}
+ul.news{{list-style:none;margin:0;padding:0}}
+ul.news li{{padding:8px 0;border-bottom:1px solid var(--line)}}
+.t{{color:var(--mut);font-size:12px;margin-right:8px;white-space:nowrap}}
+.s{{font-size:11px;border:1px solid var(--line);border-radius:4px;padding:1px 5px;margin-right:8px;color:var(--mut)}}
+a{{color:var(--acc);text-decoration:none}} a:hover{{text-decoration:underline}}
+.mc{{background:var(--mc);color:var(--mcfg)}} .tk{{background:var(--tk);color:var(--tkfg)}}
+.tk,.mc{{white-space:nowrap;font-size:11px;font-weight:600;border-radius:4px;padding:1px 6px;margin-left:6px}}
+.top{{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}}
+.lang{{display:flex;gap:6px}}
+.lang button{{font:inherit;font-size:13px;padding:4px 10px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--fg);cursor:pointer}}
+.lang button[aria-pressed=true]{{background:var(--acc);border-color:var(--acc);color:var(--bg);font-weight:600}}
+.bar form{{flex:1;display:flex;gap:6px;min-width:260px}}
+.bar form button{{font:inherit;padding:8px 14px;border:0;border-radius:6px;background:var(--acc);color:var(--bg);font-weight:600;cursor:pointer}}
+.bar form button:disabled{{opacity:.6}}
+.co{{font-size:18px;margin:8px 0 4px}} .co span,.oth,#none{{color:var(--mut);font-size:13px}}
+.oth{{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-bottom:8px}}
+.chip{{border:1px solid var(--line);border-radius:12px;padding:1px 8px;font-size:12px}}
+#none{{padding:16px 0}} [hidden]{{display:none!important}}
+.orig{{color:var(--mut);font-size:12px;margin-top:2px}}
+.err{{margin-top:16px;color:var(--mut);font-size:13px}}
+</style></head><body><main>
+<div class="top"><h1 data-i="title">{ui["title"]}</h1><div class="lang">{buttons}</div></div>
+<div class="sub"><span data-i="updated">{ui["updated"]}</span> <span{stamp(datetime.now(timezone.utc))} data-full>{updated}</span> &middot; {len(items)} <span data-i="count">{ui["count"]}</span> &middot; <span data-i="refresh">{ui["refresh"]}</span></div>
+<div class="bar">
+<form id="s"><input id="q" type="search" maxlength="80" autocomplete="off" value="{html.escape(typed, quote=True)}" placeholder="{ui["ph"]}"><button id="go" data-i="go">{ui["go"]}</button></form>
+<label{" hidden" if search else ""}><input id="w" type="checkbox"> <span data-i="watch">{ui["watch"]}</span> ({n_watch})</label>
+<label{" hidden" if search else ""}><input id="m" type="checkbox"> <span data-i="macro">{ui["macro"]}</span> ({n_macro})</label>
+<label{" hidden" if search else ""}><input id="n" type="checkbox"> <span data-i="minor">{ui["minor"]}</span> ({n_minor})</label>
+</div>
+{header}
+<ul class="news" id="list">{''.join(rows)}</ul>
+<div id="none" data-i="{empty}" hidden>{ui[empty]}</div>
+{err_block}
+</main>
+<script>
+const SEARCH={'true' if search else 'false'},[q,w,m,n]=['q','w','m','n'].map(i=>document.getElementById(i)),li=[...document.querySelectorAll('#list li')];
+// remember the filters, because the page reloads itself every 5 minutes
+if(!SEARCH)try{{q.value=sessionStorage.getItem('q')||'';[w,m,n].forEach(c=>c.checked=localStorage.getItem('mn_'+c.id)==='1')}}catch(e){{}}
+function f(){{
+  const none=document.getElementById('none');
+  if(SEARCH){{none.hidden=li.length>0;return}}
+  const s=q.value.trim().toLowerCase();
+  li.forEach(e=>{{
+    const d=e.dataset;
+    // "watchlist only" and "Fed & macro only" together show news matching either one
+    const only=(!w.checked&&!m.checked)||(w.checked&&d.w==='1')||(m.checked&&d.m==='1');
+    e.style.display=(only&&!(n.checked&&d.n==='1')&&e.textContent.toLowerCase().includes(s))?'':'none';
+  }});
+  none.hidden=!s||li.some(e=>e.style.display!=='none');
+  try{{sessionStorage.setItem('q',q.value);[w,m,n].forEach(c=>localStorage.setItem('mn_'+c.id,c.checked?'1':'0'))}}catch(e){{}}
+}}
+q.oninput=w.onchange=m.onchange=n.onchange=f;f();
+document.querySelectorAll('[data-ts]').forEach(e=>{{
+  const d=new Date(+e.dataset.ts),p=x=>String(x).padStart(2,'0'),now=new Date();
+  const day=p(d.getDate())+'.'+p(d.getMonth()+1),hm=p(d.getHours())+':'+p(d.getMinutes()),y=d.getFullYear();
+  e.textContent='full' in e.dataset?day+'.'+y+' '+hm:y===now.getFullYear()?day+' '+hm:day+'.'+y;
+}});
+// language switch: the page holds both the translated and the original headlines
+const UI={ui_json},btns=[...document.querySelectorAll('.lang button')];
+li.forEach(e=>{{const a=e.querySelector('a'),o=e.querySelector('.orig');e._h=[a,o,o?o.textContent:a.textContent]}});
+function setLang(l){{
+  const t=UI[l];
+  document.documentElement.lang=l;document.title=t.title;q.placeholder=t.ph;
+  document.querySelectorAll('[data-i]').forEach(e=>{{e.textContent=t[e.dataset.i]}});
+  li.forEach(e=>{{const [a,o,en]=e._h,tr=a.getAttribute('data-t-'+l);a.textContent=tr||en;if(o)o.hidden=!tr}});
+  btns.forEach(b=>b.setAttribute('aria-pressed',b.dataset.l===l));
+}}
+let cur=document.documentElement.lang;
+try{{const s=localStorage.getItem('mn_lang');if(!SEARCH&&s&&UI[s])cur=s}}catch(e){{}}
+setLang(cur);
+const first=cur;
+btns.forEach(b=>b.onclick=()=>{{
+  const l=b.dataset.l;
+  try{{localStorage.setItem('mn_lang',l)}}catch(e){{}}
+  // search results are translated only to the language in use, so another one is loaded
+  if(SEARCH&&l!=='en'&&l!==first){{go(new URLSearchParams(location.search).get('q'),l);return}}
+  cur=l;setLang(l);f();
+}});
+// company search: needs the running script, so it is off when the file is opened directly
+const form=document.getElementById('s'),btn=document.getElementById('go');
+function go(text,l){{
+  btn.disabled=true;btn.textContent=UI[cur].wait;
+  try{{sessionStorage.removeItem('q')}}catch(e){{}}
+  location.href='/search?q='+encodeURIComponent(text)+'&l='+encodeURIComponent(l);
+}}
+if(location.protocol==='file:')btn.hidden=true;
+form.onsubmit=e=>{{e.preventDefault();const v=q.value.trim();if(v&&!btn.hidden)go(v,cur)}};
+addEventListener('pageshow',e=>{{if(e.persisted){{btn.disabled=false;btn.textContent=UI[cur].go;if(!SEARCH)q.value='';f()}}}});
+</script></body></html>"""
+
+
+LATEST = {"items": []}   # headlines of the last update, also used by the search
+FOUND = {}               # recent searches: (text, language) -> (time, page)
+
+
+def search_page(typed, lang):
+    key = (typed.lower(), lang)
+    cached = FOUND.get(key)
+    if cached and time.time() - cached[0] < 240:
+        return cached[1]
+    info, items, errors = search_company(typed, LATEST["items"])
+    if lang != "en":
+        translate_items(items, lang)
+    page = render(items, errors, lang, search=info, typed=typed)
+    if not errors:
+        if len(FOUND) > 50:
+            FOUND.clear()
+        FOUND[key] = (time.time(), page)
+    print(f"{datetime.now():%H:%M:%S}  search '{typed}': {len(items)} headlines")
+    return page
+
+
+WAIT_PAGE = """<!doctype html><html><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="refresh" content="%d"><title>Market News</title></head>
+<body style="font:16px system-ui,sans-serif;text-align:center;padding:20vh 16px">
+<p>%s</p></body></html>"""
+LOADING = WAIT_PAGE % (4, "Նորությունները բեռնվում են...<br>Новости загружаются...<br>Loading the news...")
+BUSY = WAIT_PAGE % (30, "Շատ որոնումներ կան, մի քիչ սպասիր։<br>Слишком много запросов, подождите немного."
+                        "<br>Too many searches, please wait a moment.")
+
+
+class Limit:
+    """Allows `count` calls per minute for each key."""
+
+    def __init__(self, count):
+        self.count, self.calls, self.lock = count, {}, threading.Lock()
+
+    def ok(self, key):
+        now = time.time()
+        with self.lock:
+            if len(self.calls) > 5000:
+                self.calls.clear()
+            recent = [t for t in self.calls.get(key, []) if now - t < 60]
+            allowed = len(recent) < self.count
+            self.calls[key] = recent + [now] if allowed else recent
+        return allowed
+
+
+PER_VISITOR, ALL_VISITORS = Limit(12), Limit(40)   # searches per minute on the public site
+SLOTS = threading.BoundedSemaphore(4)              # searches running at the same time
+
+
+class Handler(BaseHTTPRequestHandler):
+    lang = "en"
+    public = False   # True on the web site
+    timeout = 30
+
+    def reply(self, page, status=200):
+        data = page.encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Content-Security-Policy",
+                         "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; "
+                         "base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
+        self.end_headers()
+        if self.command != "HEAD":
+            try:
+                self.wfile.write(data)
+            except OSError:  # the browser left before the answer was ready
+                pass
+
+    def visitor(self):
+        # the hosting puts the visitor's address first in this header
+        return (self.headers.get("X-Forwarded-For") or self.client_address[0]).split(",")[0].strip()
+
+    def do_GET(self):
+        # at home, answer only to this computer's own address, not to other sites pointing here
+        host = (self.headers.get("Host") or "").split(":")[0]
+        if not self.public and host not in ("127.0.0.1", "localhost"):
+            return self.send_error(403)
+        url = urlsplit(self.path)
+        try:
+            if url.path == "/health":
+                return self.reply("ok")
+            if url.path == "/":
+                return self.reply(LATEST.get("page") or LOADING)
+            if url.path != "/search":
+                return self.send_error(404)
+            args = parse_qs(url.query)
+            typed = " ".join(args.get("q", [""])[0].split())[:80]
+            lang = args.get("l", [self.lang])[0]
+            if not typed:
+                self.send_response(302)
+                self.send_header("Location", "/")
+                self.send_header("Content-Length", "0")
+                return self.end_headers()
+            if self.public and self.command == "HEAD":
+                return self.reply("")
+            if self.public and not (PER_VISITOR.ok(self.visitor()) and ALL_VISITORS.ok("all")):
+                return self.reply(BUSY, 429)
+            if not SLOTS.acquire(timeout=20):
+                return self.reply(BUSY, 503)
+            try:
+                page = search_page(typed, lang if lang in page_langs(self.lang) else self.lang)
+            finally:
+                SLOTS.release()
+            self.reply(page)
+        except Exception as exc:
+            print(f"   ! page error: {type(exc).__name__}: {exc}")
+            self.send_error(500)
+
+    do_HEAD = do_GET
+
+    def log_message(self, *args):
+        pass
+
+
+class Server(ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = sys.platform != "win32"  # on Windows it would share a busy port
+
+
+def start_server(lang):
+    """Serves the page on this computer only; returns its address, or None."""
+    Handler.lang = lang or "en"
+    for port in (*range(PORT, PORT + 10), 0):
+        try:
+            server = Server(("127.0.0.1", port), Handler)
+        except OSError:  # busy, for example a second copy of this script
+            continue
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        return f"http://127.0.0.1:{server.server_address[1]}/"
+    return None
+
+
+def run_site(lang):
+    """Public web site: opens at once, then keeps the news up to date."""
+    Handler.lang, Handler.public = lang or "en", True
+    port = int(os.environ.get("PORT", 10000))
+    server = Server(("0.0.0.0", port), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    print(f"Site is running on port {port}", flush=True)
+    while True:
+        try:
+            build(lang)
+        except Exception as exc:
+            print(f"   ! update failed: {type(exc).__name__}: {exc}", flush=True)
+        time.sleep(300)
+
+
+def build(lang=None):
+    items, errors = collect()
+    LATEST["items"] = items
+    if not LATEST.get("page"):  # first run: show the headlines before they are translated
+        LATEST["page"] = render(items, errors, lang)
+    for code in page_langs(lang):
+        if code != "en":
+            translate_items(items, code)
+    LATEST["page"] = render(items, errors, lang)
+    OUTPUT.write_text(LATEST["page"], encoding="utf-8")
+    print(f"{datetime.now():%H:%M:%S}  {len(items)} headlines -> {OUTPUT}")
+    for source, error in errors:
+        print(f"   ! {source}: {error}")
+
+
+def main():
+    ap = argparse.ArgumentParser(description="US market news in one page")
+    ap.add_argument("--watch", type=float, metavar="MIN", help="rebuild every MIN minutes")
+    ap.add_argument("--open", action="store_true", help="open the page in the browser")
+    ap.add_argument("--lang", default=DEFAULT_LANG, metavar="CODE",
+                    help="language the page opens in: ru, hy, en (original) ...")
+    ap.add_argument("--site", action="store_true", help="run as a public web site")
+    args = ap.parse_args()
+    if sys.stdout:  # never crash on folder names the console cannot display
+        sys.stdout.reconfigure(errors="replace")
+    if args.site:
+        return run_site(args.lang)
+
+    if len(sys.argv) == 1:  # started by double-click: open the page and keep updating
+        args.open = True
+        args.watch = 5
+        print("Leave this window open: the news refresh every 5 minutes. Close it to stop.")
+
+    build(args.lang)
+    address = start_server(args.lang) if args.watch else None
+    if address:
+        print(f"Page with company search: {address}")
+    if args.open:
+        webbrowser.open(address or OUTPUT.as_uri())
+    while args.watch:
+        time.sleep(args.watch * 60)
+        build(args.lang)
+
+
+if __name__ == "__main__":
+    main()
