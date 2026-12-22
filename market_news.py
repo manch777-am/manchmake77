@@ -64,6 +64,13 @@ REGION_FEEDS = {
         "Google News Europe": 'google:("STOXX 600" OR DAX OR "FTSE 100" OR "CAC 40" OR '
                               '"European stocks" OR "European shares") when:2d',
     },
+    "crypto": {
+        "The Block": "https://www.theblock.co/rss.xml",
+        "Cointelegraph": "https://cointelegraph.com/rss",
+        "Decrypt": "https://decrypt.co/feed",
+        "Investing.com": "https://www.investing.com/rss/news_301.rss",
+        "Google News Crypto": "google:(Bitcoin OR Ethereum OR crypto OR stablecoin) when:1d",
+    },
     "": {
         "CNBC Asia": "https://www.cnbc.com/id/19832390/device/rss/rss.html",
         "CNBC Europe": "https://www.cnbc.com/id/19794221/device/rss/rss.html",
@@ -77,6 +84,8 @@ REGION_WORDS = {
     "cn": r"China|Chinese|Hong Kong|Beijing|Shanghai|Shenzhen|Hang Seng|CSI 300|yuan|renminbi|PBOC|"
           r"Alibaba|Tencent|BYD|Baidu|Xiaomi|SMIC|Huawei|Xunce|Meituan",
     "kr": r"(?<!North )Korean?s?|KOSPI|KOSDAQ|Seoul|Samsung|SK hynix|Hyundai|Kia|(?-i:LG)|(?-i:BOK)",
+    "crypto": r"crypto\w*|bitcoin|BTC|ethereum|stablecoins?|altcoins?|blockchain|zcash|solana|dogecoin|"
+              r"litecoin|cardano|hyperliquid|algorand|(?-i:XRP|ETH|DeFi|NFTs?)|tokeni[sz]ed|memecoins?|Binance|Coinbase",
     "eu": r"Europe(?:an)?|euro ?zone|(?-i:EU|ECB|UK|DAX|BoE)|Germany|German|France|French|Britain|British|"
           r"London|Italy|Italian|Spain|Spanish|Swiss|Dutch|Nordics?|FTSE|STOXX|CAC 40|Bank of England|"
           r"Stellantis|ASML|Volkswagen|Commerzbank|UniCredit",
@@ -99,7 +108,8 @@ WATCHLIST = {
 }
 
 # Phrases that contain a company name but are about something else.
-NOT_COMPANY = ["Apple Hospitality", "Big Apple", "Amazon rainforest"]
+NOT_COMPANY = ["Apple Hospitality", "Big Apple", "Amazon rainforest",
+               "DoorDash (DASH)", "NASDAQ:DASH", "NASDAQ: DASH"]
 
 # "Fed & macro" mark: interest rates, inflation, jobs. Matched against the English title.
 MACRO_PATTERNS = [
@@ -120,6 +130,8 @@ MACRO_PATTERNS = [
 # Screener: stocks that rose at least MIN_RISE percent in a day and had news that day.
 MIN_RISE = 3
 MAX_MOVERS = 24          # how many stocks the screener shows
+MAX_CRYPTO = 10          # how many of them may be cryptocurrencies (their rise is counted over 24 hours)
+CRYPTO_CAP = 300e6       # smaller cryptocurrencies are left out (market value, dollars)
 MOVER_NEWS = 3           # headlines shown for each of them
 # Companies checked besides the WATCHLIST, the day's top US gainers and the tickers named by the news.
 STOCKS = {
@@ -142,12 +154,14 @@ NOT_EVENT = (r"fair value|under ?valued|over ?valued|better value|value stock|fe
              r"trades? at a discount|price performance|compared to|i asked chatgpt|"
              r"trending stock|stock price, news|how to trade|52-week|mark your calendars|market forecast|"
              r"\bvs\b|family office|options market|stay ahead|to present at|stock outlook|market size|"
-             r"stock fans|\bquote\b")
+             r"stock fans|\bquote\b|price prediction|how to buy|live price|price today|presale|prediction market|exchange rate|"
+             r"technical|resistance|buyers?\b|spot market|in (?:one|an) hour|24-hour|forecast|market cap\b|"
+             r"what happened in crypto|best-performing")
 # Headlines that speak about the rise itself usually name its reason.
 RISE_WORDS = (r"\b(?:jump|surge|soar|climb|rall(?:y|ies)|rall|gain|rise|spike|pop|rocket)(?:s|ed|ing|ied)?\b|"
               r"\b(?:rising|surging|soaring|rose|higher)\b|\bup \d")
 
-MAX_ITEMS = 320          # how many headlines to show
+MAX_ITEMS = 420          # how many headlines to show
 MAX_FOUND = 40           # how many headlines a company search shows
 BATCH = 25               # headlines translated with one request
 PORT = 8765              # local address of the page: http://127.0.0.1:8765/
@@ -243,6 +257,10 @@ def regions_of(title, home):
     return found
 
 
+# pages of price widgets and bets that Google lists among the news
+NOT_NEWS_RE = re.compile(r"prediction market$|exchange rate$|stock price, news, quote", re.I)
+
+
 def collect():
     feeds = [("us", name, url) for name, url in FEEDS.items()]
     feeds += [(home, name, url) for home, group in REGION_FEEDS.items() for name, url in group.items()]
@@ -254,6 +272,7 @@ def collect():
             errors.append((source, error))
         if home != "us":
             feed_items = newest(feed_items, REGION_LIMIT)
+        feed_items = [it for it in feed_items if not NOT_NEWS_RE.search(it["title"])]
         for it in feed_items:
             it["r"] = {"us"} if source == "Federal Reserve" else regions_of(it["title"], home)
         items += feed_items
@@ -389,7 +408,7 @@ def find_companies(text):
     data = get_json("https://query1.finance.yahoo.com/v1/finance/search"
                     f"?quotesCount=8&newsCount=0&q={quote(text)}")
     found = [{"symbol": x["symbol"], "name": x.get("longname") or x.get("shortname") or x["symbol"],
-              "short": x.get("shortname") or "", "exch": x.get("exchDisp") or ""}
+              "short": x.get("shortname") or "", "exch": x.get("exchDisp") or "", "type": x.get("quoteType")}
              for x in data.get("quotes", [])
              if x.get("symbol") and x.get("quoteType") in ("EQUITY", "ETF", "INDEX", "CRYPTOCURRENCY")]
     found.sort(key=lambda c: c["symbol"].upper() != text.upper())  # exact symbol first
@@ -509,17 +528,49 @@ YAHOO = "https://query1.finance.yahoo.com"
 BAR = 900                # seconds between two prices of a chart
 NOT_EVENT_RE = re.compile(NOT_EVENT, re.I)
 RISE_RE = re.compile(RISE_WORDS, re.I)
+FALL_RE = re.compile(r"\b(?:fell|falls?|falling|drop(?:s|ped)?|plunge[sd]?|sinks?|sank|slides?|slid|tumble[sd]?|slumps?)\b", re.I)
+REASON_RE = re.compile(r"\b(?:as|after|on|amid|following|due to|thanks to)\b", re.I)
+SAFE_COINS = {"BTC", "ETH", "SOL", "XRP", "ZEC", "DOGE", "BNB", "LTC"}  # tickers no company shares
 LISTED_RE = re.compile(r"\((?:NASDAQ|NYSE|AMEX)[^:()]*:\s*([A-Z][A-Z.]{0,5})\)", re.I)
+LOOKED = {}              # name in a headline -> ticker or None; saves repeated lookups
+HK_NUMBER_RE = re.compile(r"\((0\d{4})\)")
+RISER_RE = re.compile(rf"^((?:[A-Z0-9][\w.&'-]*\s+){{1,4}}?)(?:(?:shares?|stocks?|price|token|coin)\s+)?"
+                      rf"(?:{RISE_WORDS})", re.I)
+NOT_NAME_RE = re.compile(r"\b(?:oil|gold|silver|copper|gas|dollar|euro|yen|pound|bonds?|stocks?|shares?|futures|"
+                         r"prices?|yields?|index|markets?|exports?|imports?|sales|profits?|why|how|what|the|crypto|"
+                         r"kosdaq|nikkei|topix|sensex|nifty|crude|brent|wheat|corn|investors?)\b", re.I)
 TAGGED = {}              # ticker -> its recent news; kept between updates, feeds are short
 
 
 def symbols_of(it):
     """Tickers a headline is about."""
     title = NOT_COMPANY_RE.sub(" ", it["title"])
-    found = it.get("sym", []) + [x.upper().replace(".", "-") for x in LISTED_RE.findall(title)]
+    found = it.get("sym", []) + [f"{int(x):04d}.HK" for x in HK_NUMBER_RE.findall(title)] + [x.upper().replace(".", "-") for x in LISTED_RE.findall(title)]
     found += tickers_in(title) + [s for s, rx in STOCK_RE.items() if rx.search(title)]
     found = list(dict.fromkeys(s for s in found if re.fullmatch(r"[A-Z0-9][A-Z0-9.-]*", s)))
     return found if len(found) <= 5 else []  # a long list is a market overview
+
+
+def riser_name(title):
+    """"Zcash rallies 31% as..." -> "Zcash"; "" when the headline is not about one company."""
+    found = RISER_RE.match(title) if "%" in title else None
+    name = found.group(1).strip() if found else ""
+    general = NOT_NAME_RE.search(name) or US_RE.search(name) or any(rx.fullmatch(name) for rx in REGION_RE.values())
+    return "" if general or not name[:1].isupper() else name
+
+
+def look_up(name):
+    """Ticker of a stock or cryptocurrency with this name, or None."""
+    for company in find_companies(name)[:3]:
+        full = re.sub(r" USD$", "", company["name"])
+        if (company["type"] in ("EQUITY", "CRYPTOCURRENCY")
+                and re.match(rf"{re.escape(name)}(?!\w)", full, re.I)):
+            return company["symbol"]
+    return None
+
+
+def is_crypto(symbol):
+    return symbol.endswith("-USD")
 
 
 def drop_spikes(points):
@@ -544,7 +595,7 @@ def load_prices(symbols):
                 body = one["response"][0]
                 closes = body["indicators"]["quote"][0]["close"]
                 points = [(t, p) for t, p in zip(body["timestamp"], closes) if p]
-                if points and body["meta"].get("instrumentType") == "EQUITY":
+                if points and body["meta"].get("instrumentType") in ("EQUITY", "CRYPTOCURRENCY"):
                     out[one["symbol"]] = body["meta"], drop_spikes(points)
             except (KeyError, IndexError, TypeError):  # no trades: skip this stock only
                 pass
@@ -563,6 +614,12 @@ def load_prices(symbols):
 
 def find_rise(meta, points):
     """The latest of the last two trading days with a rise of MIN_RISE percent, or None."""
+    if meta.get("instrumentType") == "CRYPTOCURRENCY":  # trades day and night: the last 24 hours
+        since = points[-1][0] - 86400
+        base = [p for t, p in points if t <= since]
+        rise = (points[-1][1] / base[-1] - 1) * 100 if base and time.time() - points[-1][0] < 7200 else 0
+        return {"rise": rise, "ref": base[-1], "from": since, "to": None,
+                "chart": [x for x in points if x[0] >= since - 43200]} if rise >= MIN_RISE else None
     periods = meta.get("tradingPeriods") or []
     if isinstance(periods, dict):
         periods = periods.get("regular") or []
@@ -604,21 +661,38 @@ def add_reaction(it, chart):
 
 def find_movers(items):
     """Returns (movers, error); movers is None when no prices could be loaded."""
-    now = datetime.now(timezone.utc)
+    now, lookups = datetime.now(timezone.utc), 0
+    if len(LOOKED) > 500:
+        LOOKED.clear()
     for it in items:
         if it["date"]:
-            for symbol in symbols_of(it):
+            symbols = symbols_of(it)
+            name = "" if symbols or now - it["date"] > timedelta(days=3) else riser_name(it["title"])
+            if name and name not in LOOKED and lookups < 8:
+                lookups += 1
+                try:
+                    LOOKED[name] = look_up(name)
+                except Exception:  # the next update tries again
+                    pass
+            if name and LOOKED.get(name):
+                symbols = [LOOKED[name]]
+            for symbol in symbols:
                 TAGGED.setdefault(symbol, []).append(it)
     for symbol in list(TAGGED):
         TAGGED[symbol] = newest([it for it in TAGGED[symbol] if now - it["date"] < timedelta(days=5)], 12)
         if not TAGGED[symbol]:
             del TAGGED[symbol]
     problem, gainers = None, []
-    try:
-        data = get_json(f"{YAHOO}/v1/finance/screener/predefined/saved?scrIds=day_gainers&count=50")
-        gainers = [q["symbol"] for q in data["finance"]["result"][0]["quotes"]]
-    except Exception as exc:
-        problem = f"{type(exc).__name__}: {exc}"
+    for group in ("day_gainers", "all_cryptocurrencies_us", "day_gainers_cryptocurrencies"):
+        try:
+            data = get_json(f"{YAHOO}/v1/finance/screener/predefined/saved?scrIds={group}&count=50")
+            gainers += [q["symbol"] for q in data["finance"]["result"][0]["quotes"]
+                        if not is_crypto(q["symbol"])
+                        or (q.get("marketCap") or 0) >= CRYPTO_CAP and (q.get("regularMarketChangePercent") or 0) > 2
+                        and not re.search(r"wrapped|staked|tokenized|bridged|BEP2|\b\w*(?:BTC|ETH)\b|USD\w* USD",
+                                          q.get("shortName") or "", re.I)]
+        except Exception as exc:
+            problem = f"{type(exc).__name__}: {exc}"
     symbols = list(dict.fromkeys([*gainers, *WATCHLIST, *STOCKS, *TAGGED]))[:300]
     prices, failed = load_prices(symbols)
     if not prices:
@@ -628,34 +702,48 @@ def find_movers(items):
     for symbol, (meta, points) in prices.items():
         rise = find_rise(meta, points)
         if rise:
-            name = meta.get("longName") or meta.get("shortName") or symbol
-            rising.append({**rise, "symbol": symbol, "name": name, "short": meta.get("shortName") or "",
-                           "price": points[-1][1], "cur": meta.get("currency") or "",
-                           "dec": min(meta.get("priceHint", 2), 2),
+            name, short, price = meta.get("longName") or symbol, meta.get("shortName") or "", points[-1][1]
+            show, dec = symbol, min(meta.get("priceHint", 2), 2)
+            if is_crypto(symbol):  # "HYPE32196-USD", "Hyperliquid USD" -> "HYPE", "Hyperliquid"
+                show = re.sub(r"(?<=[A-Z])\d{4,}$", "", symbol[:-4])
+                name = short = re.sub(r" USD$|\s*\(.*?\)", "", re.sub(r" USD$", "", short or name))
+                dec = 2 if price >= 1 else 4 if price >= 0.01 else 8
+            rising.append({**rise, "symbol": symbol, "show": show, "name": name, "short": short,
+                           "price": price, "cur": meta.get("currency") or "", "dec": dec,
                            "zone": meta.get("gmtoffset") or 0})
     rising.sort(key=lambda m: m["rise"], reverse=True)
 
     def add_news(m):
-        terms = company_terms(m, "")
+        terms = company_terms({**m, "symbol": m["show"]}, "")
         found = fetch(("Yahoo Finance", "https://feeds.finance.yahoo.com/rss/2.0/headline"
                        f"?s={quote(m['symbol'])}&region=US&lang=en-US"))[1]
         if "." in m["symbol"]:  # Yahoo has little news about companies outside the US
             found += google_news(terms, " (stock OR shares) when:3d")[0]
-        mention = mention_regex(terms, m["symbol"])
-        found = [it for it in found if mention.search(it["title"])] + TAGGED.get(m["symbol"], [])
+        if is_crypto(m["symbol"]):
+            found += items
+        # a coin's ticker may also be a company's (DASH): then only the full name counts
+        mention = mention_regex(terms, "" if is_crypto(m["symbol"]) and m["show"] not in SAFE_COINS else m["show"])
+        found = [it for it in found if mention.search(NOT_COMPANY_RE.sub(" ", it["title"]))] + TAGGED.get(m["symbol"], [])
         end = m["to"] or now.timestamp()
         found = [it for it in found if it["date"] and m["from"] <= it["date"].timestamp() <= end
-                 and not NOT_EVENT_RE.search(it["title"])]
+                 and not NOT_EVENT_RE.search(it["title"])
+                 and (RISE_RE.search(it["title"]) or not FALL_RE.search(it["title"]))]
         found = [add_reaction(it, m["chart"]) for it in newest(found, 50)]
         # the headline with the strongest rise around it is the likely reason
-        found.sort(key=lambda it: it["jump"] + (0.02 if RISE_RE.search(it["title"]) else 0), reverse=True)
+        def score(it):  # "X jumps after Y" names the reason, so it counts more than the timing
+            rises = bool(RISE_RE.search(it["title"]))
+            reason = rises and bool(REASON_RE.search(it["title"]))
+            return it["jump"] + 0.02 * rises + m["rise"] / 100 * (0.25 * rises + 0.6 * reason)
+
+        found.sort(key=score, reverse=True)
         m["news"] = sorted(found[:MOVER_NEWS], key=lambda it: it["date"])
         m["main"] = m["news"].index(found[0]) if found else 0
         return m
 
     with ThreadPoolExecutor(max_workers=6) as pool:
-        movers = [m for m in pool.map(add_news, rising[:60]) if m["news"]]
-    movers = movers[:MAX_MOVERS]
+        movers = [m for m in pool.map(add_news, rising[:70]) if m["news"]]
+    coins = [m for m in movers if is_crypto(m["symbol"])][:MAX_CRYPTO]
+    movers = [m for m in movers if not is_crypto(m["symbol"])][:MAX_MOVERS - len(coins)] + coins
     movers.sort(key=lambda m: (m["to"] is None, m["rise"]), reverse=True)
     return movers, failed or problem
 
@@ -727,8 +815,8 @@ form:focus-within{border-color:var(--hot)}
 
 # Page texts. The page has a switch between the translation language and English.
 UI = {
-    "en": {"name": "English", "title": "Market News", "all": "All", "mov": "Screener", "movintro": "Stocks that rose more than 3% in a day and had news. The line turns green at the most likely news.",
-           "nomov": "No such news right now.", "since": "since the news", "close": "previous close", "lands": "Countries", "us": "USA", "cn": "China", "kr": "Korea",
+    "en": {"name": "English", "title": "Market News", "all": "All", "crypto": "Crypto", "mov": "Screener", "movintro": "Stocks and crypto that rose more than 3% in a day and had news. The line turns green at the most likely news.",
+           "nomov": "No such news right now.", "since": "since the news", "close": "previous close", "ago": "24 hours ago", "h24": "24 h", "lands": "Countries", "us": "USA", "cn": "China", "kr": "Korea",
            "eu": "Europe", "updated": "Updated",
            "count": "headlines", "refresh": "page refreshes every 5 min",
            "ph": "Company or number (e.g. Xunce, 3317, NVDA)", "badge": "Fed & macro", "failed": "Feeds that failed",
@@ -736,8 +824,8 @@ UI = {
            "nofav": "Nothing here yet. Press the circle next to a headline to keep it here.", "yday": "Yesterday",
            "others": "Other matches:", "none": "No news found.",
            "hint": "Not in the current list. Press Search to look for this company's news."},
-    "ru": {"name": "Русский", "title": "Новости рынков", "all": "Все", "mov": "Скринер", "movintro": "Акции, которые выросли за день больше чем на 3% и по которым вышли новости. Линия становится зелёной с самой вероятной новости.",
-           "nomov": "Сейчас таких новостей нет.", "since": "после новости", "close": "прошлое закрытие", "lands": "Страны", "us": "США", "cn": "Китай", "kr": "Корея",
+    "ru": {"name": "Русский", "title": "Новости рынков", "all": "Все", "crypto": "Крипто", "mov": "Скринер", "movintro": "Акции и криптовалюты, которые выросли за день больше чем на 3% и по которым вышли новости. Линия становится зелёной с самой вероятной новости.",
+           "nomov": "Сейчас таких новостей нет.", "since": "после новости", "close": "прошлое закрытие", "ago": "24 часа назад", "h24": "24 ч", "lands": "Страны", "us": "США", "cn": "Китай", "kr": "Корея",
            "eu": "Европа", "updated": "Обновлено",
            "count": "новостей", "refresh": "страница обновляется каждые 5 мин",
            "ph": "Компания или номер (например: Xunce, 3317, NVDA)", "badge": "ФРС и макро", "failed": "Не загрузились источники",
@@ -745,8 +833,8 @@ UI = {
            "nofav": "Пока пусто. Нажмите кружок рядом с новостью, и она появится здесь.", "yday": "Вчера",
            "others": "Другие совпадения:", "none": "Новостей не найдено.",
            "hint": "В текущем списке нет. Нажмите «Найти», чтобы найти новости этой компании."},
-    "hy": {"name": "Հայերեն", "title": "Շուկայի նորություններ", "all": "Բոլորը", "mov": "Սքրիներ", "movintro": "Բաժնետոմսեր, որոնք մեկ օրում աճել են 3%-ից ավելի և նորություն ունեն։ Գիծը կանաչում է ամենահավանական նորության պահից։",
-           "nomov": "Հիմա այդպիսի նորություն չկա։", "since": "նորությունից հետո", "close": "նախորդ փակումը", "lands": "Երկրներ", "us": "ԱՄՆ", "cn": "Չինաստան",
+    "hy": {"name": "Հայերեն", "title": "Շուկայի նորություններ", "all": "Բոլորը", "crypto": "Կրիպտո", "mov": "Սքրիներ", "movintro": "Բաժնետոմսեր և կրիպտո, որոնք մեկ օրում աճել են 3%-ից ավելի և նորություն ունեն։ Գիծը կանաչում է ամենահավանական նորության պահից։",
+           "nomov": "Հիմա այդպիսի նորություն չկա։", "since": "նորությունից հետո", "close": "նախորդ փակումը", "ago": "24 ժամ առաջ", "h24": "24 ժամ", "lands": "Երկրներ", "us": "ԱՄՆ", "cn": "Չինաստան",
            "kr": "Կորեա", "eu": "Եվրոպա", "updated": "Թարմացվել է",
            "count": "նորություն", "refresh": "էջը թարմանում է 5 րոպեն մեկ",
            "ph": "Ընկերություն կամ համար (օր.՝ Xunce, 3317, NVDA)", "badge": "Fed և մակրո", "failed": "Չբեռնված աղբյուրներ",
@@ -820,15 +908,15 @@ def mover_card(m, lang, ui):
     start = chart[0][0]
     data = {"s": start, "t": [(t - start) // 60 for t, _ in chart], "p": [float(f"{p:.6g}") for _, p in chart],
             "ref": m["ref"], "days": days, "n": [it["at"] for it in m["news"]], "main": m["main"],
-            "cur": money, "dec": m["dec"]}
+            "cur": money, "dec": m["dec"], "coin": is_crypto(m["symbol"])}
     rows = ""
     for i, it in enumerate(m["news"]):
         mark = f'<span class="no{" on" if i == m["main"] else ""}">{i + 1}</span>'
         if it["since"] is not None and it["since"] >= 0.1:
             mark += f'<span class="since">+{it["since"]:.1f}% <span data-i="since">{ui["since"]}</span></span>'
         rows += news_row(it, lang, ui, extra=mark)
-    day = datetime.fromtimestamp((m["to"] or chart[-1][0]) + m["zone"], timezone.utc).strftime("%d.%m")
-    return (f'<article class="mv"><div class="mh"><div><b>{html.escape(m["symbol"])}</b>'
+    day = f'<span data-i="h24">{ui["h24"]}</span>' if data["coin"] else datetime.fromtimestamp((m["to"] or chart[-1][0]) + m["zone"], timezone.utc).strftime("%d.%m")
+    return (f'<article class="mv"><div class="mh"><div><b>{html.escape(m["show"])}</b>'
             f'<span class="nm">{html.escape(m["name"])}</span></div>'
             f'<div class="up">+{m["rise"]:.1f}%<small>{html.escape(money)}{m["price"]:,.{m["dec"]}f} &middot; {day}</small></div></div>'
             f'<div class="ch" data-c="{html.escape(json.dumps(data, separators=(",", ":")), quote=True)}"></div>'
@@ -848,7 +936,7 @@ def render(items, errors, lang=None, search=None, typed="", movers=()):
     rows = []
     for it in items:
         places = "" if search else "".join(
-            f'<span data-i="{c}">{ui[c]}</span>' for c in ("us", "cn", "kr", "eu") if c in it.get("r", ()))
+            f'<span data-i="{c}">{ui[c]}</span>' for c in ("us", "cn", "kr", "eu", "crypto") if c in it.get("r", ()))
         rows.append(news_row(it, lang, ui, places))
     cards = "".join(mover_card(m, lang, ui) for m in movers)
     err = "".join(f"<li>{html.escape(s)}: {html.escape(e)}</li>" for s, e in errors)
@@ -871,6 +959,7 @@ def render(items, errors, lang=None, search=None, typed="", movers=()):
 <div class="bar tabs">
 <button type="button" class="f" data-tab="all" data-i="all">{ui["all"]}</button>
 <button type="button" class="f" data-tab="mov" data-i="mov">{ui["mov"]}</button>
+<button type="button" class="f" data-tab="crypto" data-i="crypto">{ui["crypto"]}</button>
 <button type="button" class="f" data-tab="fav" id="v"><span data-i="fav">{ui["fav"]}</span><b id="vn"></b></button>
 <div class="menu">
 <button type="button" class="f" id="lands" aria-expanded="false" aria-controls="landlist"><span data-i="lands">{ui["lands"]}</span></button>
@@ -976,7 +1065,7 @@ function drawChart(box){{
   // marks closer than their own width go to separate rows
   const spots=c.n.map(i=>Math.min(Math.max(X(i),11),W-11)),row=[];
   spots.forEach((x,i)=>{{let r=0;while(spots.some((y,j)=>j<i&&row[j]===r&&Math.abs(y-x)<24))r++;row.push(r)}});
-  const top=26+24*Math.max(...row),bottom=H-24,lo=Math.min(c.ref,...c.p),hi=Math.max(c.ref,...c.p),Y=v=>bottom-6-(v-lo)/(hi-lo||1)*(bottom-top-12);
+  const top=26+24*Math.max(...row),bottom=H-24,lo=Math.min(c.ref,...c.p),hi=Math.max(c.ref,...c.p),Y=v=>bottom-20-(v-lo)/(hi-lo||1)*(bottom-top-26);
   const path=(a,b)=>{{let d='';for(let i=a;i<=b;i++)d+=(i>a?'L':'M')+X(i).toFixed(1)+' '+Y(c.p[i]).toFixed(1);return d}};
   svg.setAttribute('role','img');svg.setAttribute('aria-label',money(c.p[last])+', '+pct(c.p[last]));
   c.days.forEach(([i,day],k)=>{{
@@ -987,10 +1076,10 @@ function drawChart(box){{
   const from=c.n[c.main],line={{fill:'none','stroke-width':2,'stroke-linejoin':'round','stroke-linecap':'round'}};
   mk('path',{{...line,d:path(0,from),stroke:'#8c9b90'}});mk('path',{{...line,d:path(from,last),stroke:'#4f9a3a'}});
   // the name of the dashed line goes where the price does not cross it
-  const name=mk('text',{{stroke:'#fff','stroke-width':4,'paint-order':'stroke'}},T.close+' '+money(c.ref));
+  const name=mk('text',{{stroke:'#fff','stroke-width':4,'paint-order':'stroke'}},(c.coin?T.ago:T.close)+' '+money(c.ref));
   box.replaceChildren(svg);const long=name.getComputedTextLength()+8,y0=Y(c.ref);
   const free=([right,dy])=>c.p.every((p,i)=>(right?X(i)<W-long:X(i)>long)||Y(p)<y0+dy-14||Y(p)>y0+dy+4)&&y0+dy<bottom+2;
-  const [right,dy]=[[1,-6],[0,-6],[1,15],[0,15]].find(free)||[1,-6];
+  const [right,dy]=[[1,-6],[0,-6],[1,15],[0,15]].find(free)||[0,15];
   name.setAttribute('x',right?W-2:2);name.setAttribute('y',y0+dy);name.setAttribute('text-anchor',right?'end':'start');
   c.n.forEach((i,k)=>{{
     const on=k===c.main,x=spots[k],y=11+24*row[k];
