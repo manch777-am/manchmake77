@@ -117,26 +117,6 @@ MACRO_PATTERNS = [
     r"\bunemployment\b", r"\blabou?r market\b", r"\b(?-i:JOLTS)\b", r"\bwage growth\b",
 ]
 
-# "Hide minor news" option: routine headlines. Watchlist and macro news are never minor.
-MINOR_PATTERNS = [
-    # dividends (cut or suspended dividends are real news, so they stay)
-    r"\b(declares?|announces?|raises?|increases?|hikes?|boosts?|pays?|maintains?)\b.*"
-    r"\b(dividends?|distributions?)\b",
-    r"\bex-dividend\b", r"\b(monthly|quarterly|special|interim) (cash )?dividend\b",
-    # appointments and departures
-    r"\b(appoints?|appointed|names?|named|hires?|taps?|promotes?|elects?)\b.*"
-    r"\b(CEO|CFO|COO|CTO|[ES]?VP|chief|president|chair(man|woman|person)?|directors?|officer|head)\b",
-    r"\b(CEO|CFO|COO|CTO|chief \w+ officer|chair(man|woman)?|president)\b.*"
-    r"\b(steps? down|to retire|retires|resigns?|to depart)\b",
-    r"\b(joins?|appointed to|elected to)\b.*\bboard\b",
-    # routine company and legal notices
-    r"\b(prices|announces pricing of|files for|launches)\b.*\b(offering|senior notes)\b",
-    r"\bto (present|participate) (at|in)\b", r"\b(annual|shareholder) meeting\b",
-    r"\b(schedules?|to (host|hold|report|release))\b.*\b(conference call|webcast|results)\b",
-    r"\b(class action|investor alert|shareholder alert|law firm)\b",
-    r"\benforcement actions?\b", r"\bapproval of (the )?(application|notice|proposal)s?\b",
-]
-
 MAX_ITEMS = 320          # how many headlines to show
 MAX_FOUND = 40           # how many headlines a company search shows
 BATCH = 25               # headlines translated with one request
@@ -335,7 +315,6 @@ def compile_watchlist():
 WATCH_RE = compile_watchlist()
 NOT_COMPANY_RE = re.compile("|".join(map(re.escape, NOT_COMPANY)) or r"(?!)", re.I)
 MACRO_RE = re.compile("|".join(MACRO_PATTERNS), re.I)
-MINOR_RE = re.compile("|".join(MINOR_PATTERNS), re.I)
 # The Fed's own press releases always name the Fed, but many are about bank supervision or
 # payment services. For them the Fed's name alone is not enough to count as macro news.
 FED_PRESS_RE = re.compile(r"^Federal Reserve (Board|announces|issues|releases)\b", re.I)
@@ -348,12 +327,11 @@ def tickers_in(title):
 
 
 def classify(title):
-    """Returns (tickers, is_macro, is_minor) for an original English headline."""
+    """Returns (tickers, is_macro) for an original English headline."""
     hits = tickers_in(title)
     text = FED_NAME_RE.sub(" ", title) if FED_PRESS_RE.search(title) else title
     macro = bool(MACRO_RE.search(text))
-    minor = not hits and not macro and bool(MINOR_RE.search(title))
-    return hits, macro, minor
+    return hits, macro
 
 
 # ------------------------------------------------------- company search
@@ -517,10 +495,7 @@ form:focus-within{border-color:var(--hot)}
 #q::placeholder{color:var(--mut);opacity:1}
 #go{padding:0 20px;min-height:46px;font-weight:600;background:var(--green);border-radius:9px}#go:hover{background:#74ab54}#go:disabled{background:var(--pale)}
 .bar{display:flex;gap:4px 6px;flex-wrap:wrap;padding-top:12px;margin-left:-12px;font-size:14px}
-.bar label{position:relative}.bar input{position:absolute;opacity:0;inset:0;width:100%;height:100%;margin:0;cursor:pointer}
-.f{display:flex;align-items:center;min-height:40px;padding:0 12px;border-radius:9px;color:var(--mut)}label:hover .f{color:var(--ink)}
-input:checked+.f{color:var(--ink);font-weight:600;background:var(--green)}
-input:focus-visible+.f{outline:2px solid var(--hot);border-radius:4px}
+.f{display:flex;align-items:center;min-height:40px;padding:0 12px;border-radius:9px;color:var(--mut)}
 .back{display:inline-flex;align-items:center;gap:6px;min-height:44px;margin-top:10px;color:var(--mut);font-size:14px}.back:hover{color:var(--ink)}
 .co{padding:4px 0 8px}.co b{display:block;font-size:24px;line-height:1.25;letter-spacing:-.02em;font-weight:600}
 .co span,.oth{color:var(--mut);font-size:14px}
@@ -535,7 +510,12 @@ input:focus-visible+.f{outline:2px solid var(--hot);border-radius:4px}
 .dot::before{content:'';width:18px;height:18px;border:2px solid #b4c4b6;border-radius:50%}
 .dot:hover::before{border-color:var(--hot)}
 .dot[aria-pressed=true]::before{background:var(--green);border-color:var(--green);box-shadow:inset 0 0 0 3px #fff}
-#v{gap:7px}.tabs .f{color:var(--ink);font-size:15px;font-weight:600}.tabs .f:hover{background:var(--pale)}.tabs .f[aria-pressed=true]{background:var(--green)}.tabs+.bar{padding-top:2px}
+#v{gap:7px}.tabs .f{color:var(--ink);font-size:15px;font-weight:600}.tabs .f:hover{background:var(--pale)}.tabs .f[aria-pressed=true]{background:var(--green)}.menu{position:relative}
+#lands{gap:9px}#lands::after{content:'';width:7px;height:7px;border:solid currentColor;border-width:0 2px 2px 0;transform:translateY(-2px) rotate(45deg)}
+#lands[aria-expanded=true]::after{transform:translateY(2px) rotate(225deg)}
+#landlist{position:absolute;z-index:5;top:calc(100% + 6px);right:0;min-width:max(100%,190px);padding:6px;background:var(--bg);border:1px solid #c3d2c3;border-radius:12px;box-shadow:0 10px 28px rgba(20,50,30,.14)}
+#landlist .f{width:100%;min-height:44px}
+@media(min-width:561px){#landlist{right:auto;left:0}}
 #fav .t{white-space:pre-line}#fav .item:first-child{border-top:2px solid var(--green)}#fav{padding-top:18px}
 .meta{display:flex;flex-wrap:wrap;gap:4px 10px;align-items:center;margin-top:4px;font-size:13px;color:var(--mut)}
 .tk,.mc{color:var(--hot);background:var(--pale);border-radius:6px;padding:1px 8px;font-weight:600}
@@ -548,32 +528,26 @@ input:focus-visible+.f{outline:2px solid var(--hot);border-radius:4px}
 
 # Page texts. The page has a switch between the translation language and English.
 UI = {
-    "en": {"name": "English", "title": "Market News", "all": "All", "us": "USA", "cn": "China", "kr": "Korea",
+    "en": {"name": "English", "title": "Market News", "all": "All", "lands": "Countries", "us": "USA", "cn": "China", "kr": "Korea",
            "eu": "Europe", "updated": "Updated",
            "count": "headlines", "refresh": "page refreshes every 5 min",
-           "ph": "Company or number (e.g. Xunce, 3317, NVDA)", "watch": "My companies",
-           "macro": "Fed & macro", "minor": "Hide minor news",
-           "badge": "Fed & macro", "failed": "Feeds that failed",
+           "ph": "Company or number (e.g. Xunce, 3317, NVDA)", "badge": "Fed & macro", "failed": "Feeds that failed",
            "go": "Search", "wait": "Searching...", "back": "All news", "today": "Today", "fav": "Favorites", "mark": "Add to favorites",
            "nofav": "Nothing here yet. Press the circle next to a headline to keep it here.", "yday": "Yesterday",
            "others": "Other matches:", "none": "No news found.",
            "hint": "Not in the current list. Press Search to look for this company's news."},
-    "ru": {"name": "Русский", "title": "Новости рынков", "all": "Все", "us": "США", "cn": "Китай", "kr": "Корея",
+    "ru": {"name": "Русский", "title": "Новости рынков", "all": "Все", "lands": "Страны", "us": "США", "cn": "Китай", "kr": "Корея",
            "eu": "Европа", "updated": "Обновлено",
            "count": "новостей", "refresh": "страница обновляется каждые 5 мин",
-           "ph": "Компания или номер (например: Xunce, 3317, NVDA)", "watch": "Мои компании",
-           "macro": "ФРС и макро", "minor": "Без мелких новостей",
-           "badge": "ФРС и макро", "failed": "Не загрузились источники",
+           "ph": "Компания или номер (например: Xunce, 3317, NVDA)", "badge": "ФРС и макро", "failed": "Не загрузились источники",
            "go": "Найти", "wait": "Ищу...", "back": "Все новости", "today": "Сегодня", "fav": "Избранное", "mark": "Добавить в избранное",
            "nofav": "Пока пусто. Нажмите кружок рядом с новостью, и она появится здесь.", "yday": "Вчера",
            "others": "Другие совпадения:", "none": "Новостей не найдено.",
            "hint": "В текущем списке нет. Нажмите «Найти», чтобы найти новости этой компании."},
-    "hy": {"name": "Հայերեն", "title": "Շուկայի նորություններ", "all": "Բոլորը", "us": "ԱՄՆ", "cn": "Չինաստան",
+    "hy": {"name": "Հայերեն", "title": "Շուկայի նորություններ", "all": "Բոլորը", "lands": "Երկրներ", "us": "ԱՄՆ", "cn": "Չինաստան",
            "kr": "Կորեա", "eu": "Եվրոպա", "updated": "Թարմացվել է",
            "count": "նորություն", "refresh": "էջը թարմանում է 5 րոպեն մեկ",
-           "ph": "Ընկերություն կամ համար (օր.՝ Xunce, 3317, NVDA)", "watch": "Իմ ընկերությունները",
-           "macro": "Fed և մակրո", "minor": "Առանց մանր նորությունների",
-           "badge": "Fed և մակրո", "failed": "Չբեռնված աղբյուրներ",
+           "ph": "Ընկերություն կամ համար (օր.՝ Xunce, 3317, NVDA)", "badge": "Fed և մակրո", "failed": "Չբեռնված աղբյուրներ",
            "go": "Գտնել", "wait": "Փնտրում եմ...", "back": "Բոլոր նորությունները", "today": "Այսօր", "fav": "Ընտրվածներ", "mark": "Ավելացնել ընտրվածներին",
            "nofav": "Դեռ դատարկ է։ Սեղմիր նորության դիմացի կլորակը, և այն կհայտնվի այստեղ։", "yday": "Երեկ",
            "others": "Այլ համընկնումներ՝", "none": "Նորություն չգտնվեց։",
@@ -624,7 +598,7 @@ def render(items, errors, lang=None, search=None, typed=""):
     ui_json = json.dumps(texts, ensure_ascii=False).replace("<", "\\u003c")
     rows = []
     for it in items:
-        hits, macro, minor = classify(it["title"])
+        hits, macro = classify(it["title"])
         when = show_date(it["date"])
         badges = "".join(f'<span class="tk">{html.escape(t)}</span>' for t in hits)
         if macro:
@@ -638,7 +612,7 @@ def render(items, errors, lang=None, search=None, typed=""):
         hidden = " hidden" if shown == it["title"] else ""
         orig = f'<div class="orig"{hidden}>{html.escape(it["title"])}</div>' if trs else ""
         rows.append(
-            f'<li class="item" data-w="{int(bool(hits))}" data-m="{int(macro)}" data-n="{int(minor)}" data-r="{" ".join(sorted(it.get("r", ())))}">'
+            f'<li class="item" data-r="{" ".join(sorted(it.get("r", ())))}">'
             f'<span class="t"{stamp(it["date"])}>{when}</span><div>'
             f'<a href="{html.escape(it["link"], quote=True)}" target="_blank" rel="noopener"{attrs}>'
             f'{html.escape(shown)}</a>{orig}'
@@ -664,15 +638,14 @@ def render(items, errors, lang=None, search=None, typed=""):
 <div class="bar tabs">
 <button type="button" class="f" data-tab="all" data-i="all">{ui["all"]}</button>
 <button type="button" class="f" data-tab="fav" id="v"><span data-i="fav">{ui["fav"]}</span><b id="vn"></b></button>
+<div class="menu">
+<button type="button" class="f" id="lands" aria-expanded="false" aria-controls="landlist"><span data-i="lands">{ui["lands"]}</span></button>
+<div id="landlist" hidden>
 <button type="button" class="f" data-tab="us" data-i="us">{ui["us"]}</button>
 <button type="button" class="f" data-tab="cn" data-i="cn">{ui["cn"]}</button>
 <button type="button" class="f" data-tab="kr" data-i="kr">{ui["kr"]}</button>
 <button type="button" class="f" data-tab="eu" data-i="eu">{ui["eu"]}</button>
-</div>
-<div class="bar" id="filters"{" hidden" if search else ""}>
-<label><input id="w" type="checkbox"><span class="f"><span data-i="watch">{ui["watch"]}</span></span></label>
-<label><input id="m" type="checkbox"><span class="f"><span data-i="macro">{ui["macro"]}</span></span></label>
-<label><input id="n" type="checkbox"><span class="f"><span data-i="minor">{ui["minor"]}</span></span></label>
+</div></div>
 </div>
 <div id="feed">
 {header}
@@ -685,7 +658,7 @@ def render(items, errors, lang=None, search=None, typed=""):
 </main>
 <script>
 let tab='all';
-const SEARCH={'true' if search else 'false'},[q,w,m,n]=['q','w','m','n'].map(i=>document.getElementById(i)),li=[...document.querySelectorAll('#list li')];
+const SEARCH={'true' if search else 'false'},q=document.getElementById('q'),li=[...document.querySelectorAll('#list li')];
 // a heading before the first headline of each day, in the visitor's own time zone
 const days=[];
 li.forEach(e=>{{
@@ -705,24 +678,22 @@ function nameDays(l){{
     h.textContent=k===now.toDateString()?UI[l].today:k===y.toDateString()?UI[l].yday:l==='hy'?d.getDate()+' '+HY[d.getMonth()]+(o.year?', '+d.getFullYear():''):d.toLocaleDateString(l==='en'?'en-US':l,o);
   }});
 }}
-// remember the filters, because the page reloads itself every 5 minutes
-if(!SEARCH)try{{q.value=sessionStorage.getItem('q')||'';[w,m,n].forEach(c=>c.checked=localStorage.getItem('mn_'+c.id)==='1')}}catch(e){{}}
+// remember the typed text, because the page reloads itself every 5 minutes
+if(!SEARCH)try{{q.value=sessionStorage.getItem('q')||''}}catch(e){{}}
 function f(){{
   const none=document.getElementById('none');
   if(SEARCH){{none.hidden=li.length>0;return}}
   const s=q.value.trim().toLowerCase();
   li.forEach(e=>{{
-    const d=e.dataset;
-    // "watchlist only" and "Fed & macro only" together show news matching either one
-    const here=tab==='all'||d.r.split(' ').includes(tab),only=(!w.checked&&!m.checked)||(w.checked&&d.w==='1')||(m.checked&&d.m==='1');
-    e.style.display=(here&&only&&!(n.checked&&d.n==='1')&&e.textContent.toLowerCase().includes(s))?'':'none';
+    const here=tab==='all'||e.dataset.r.split(' ').includes(tab);
+    e.style.display=(here&&e.textContent.toLowerCase().includes(s))?'':'none';
   }});
   days.forEach(x=>{{x.h.hidden=x.items.every(e=>e.style.display==='none')}});
   none.hidden=li.some(e=>e.style.display!=='none');none.dataset.i=s?'hint':'none';none.textContent=UI[document.documentElement.lang][none.dataset.i];
-  try{{sessionStorage.setItem('q',q.value);[w,m,n].forEach(c=>localStorage.setItem('mn_'+c.id,c.checked?'1':'0'))}}catch(e){{}}
+  try{{sessionStorage.setItem('q',q.value)}}catch(e){{}}
 }}
 q.addEventListener('input',()=>{{if(favOn&&!SEARCH)showTab('all')}});
-q.oninput=w.onchange=m.onchange=n.onchange=f;
+q.oninput=f;
 document.querySelectorAll('[data-ts]').forEach(e=>{{
   const d=new Date(+e.dataset.ts),p=x=>String(x).padStart(2,'0');
   const day=p(d.getDate())+'.'+p(d.getMonth()+1),hm=p(d.getHours())+':'+p(d.getMinutes()),y=d.getFullYear();
@@ -758,13 +729,20 @@ function drawFavs(){{
   if(!all.length){{const e=document.createElement('li');e.className='nofav';e.textContent=UI[l].nofav;favList.append(e)}}
   paintDots();
 }}
+const lands=document.getElementById('lands'),landList=document.getElementById('landlist');
+function openLands(on){{landList.hidden=!on;lands.setAttribute('aria-expanded',on)}}
+lands.onclick=()=>openLands(landList.hidden);
+addEventListener('click',e=>{{if(!e.target.closest('.menu'))openLands(false)}});
+addEventListener('keydown',e=>{{if(e.key==='Escape'&&!landList.hidden){{openLands(false);lands.focus()}}}});
 function showTab(k){{
   if(SEARCH&&k==='fav'&&favOn)k='';  // on a company's page the second press closes the favorites
   try{{k&&k!=='all'?sessionStorage.setItem('mn_tab',k):sessionStorage.removeItem('mn_tab')}}catch(e){{}}
   if(SEARCH&&k&&k!=='fav'){{location.href='/';return}}
   tab=k;favOn=k==='fav';
   tabs.forEach(b=>b.setAttribute('aria-pressed',b.dataset.tab===k));
-  favList.hidden=!favOn;feed.hidden=favOn;document.getElementById('filters').hidden=favOn||SEARCH;
+  favList.hidden=!favOn;feed.hidden=favOn;openLands(false);
+  const land=landList.querySelector('[data-tab="'+k+'"]'),name=lands.firstElementChild;  // the button shows the chosen country
+  lands.setAttribute('aria-pressed',!!land);name.dataset.i=land?k:'lands';name.textContent=UI[document.documentElement.lang][name.dataset.i];
   favOn?drawFavs():f();
 }}
 loadFavs();
