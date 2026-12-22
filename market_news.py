@@ -25,7 +25,7 @@ import time
 import webbrowser
 import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -45,6 +45,44 @@ FEEDS = {
     "Investing.com": "https://www.investing.com/rss/news.rss",
     "Federal Reserve": "https://www.federalreserve.gov/feeds/press_all.xml",
 }
+
+# Feeds of the other markets. "" = sorted into markets by the words in the headline.
+# "google:" = the latest headlines found by Google News for these words.
+REGION_FEEDS = {
+    "cn": {
+        "SCMP": "https://www.scmp.com/rss/92/feed",
+        "Google News China": 'google:("Hang Seng" OR "Shanghai Composite" OR "Chinese stocks" OR '
+                             '"China stocks" OR "Hong Kong stocks" OR "CSI 300") when:2d',
+    },
+    "kr": {
+        "Korea Herald": "https://www.koreaherald.com/rss/kh_Business",
+        "Google News Korea": 'google:(KOSPI OR KOSDAQ OR "Korean stocks" OR "Samsung Electronics" OR '
+                             '"SK hynix") when:2d',
+    },
+    "eu": {
+        "Euronews": "https://www.euronews.com/rss?format=mrss&level=theme&name=business",
+        "Google News Europe": 'google:("STOXX 600" OR DAX OR "FTSE 100" OR "CAC 40" OR '
+                              '"European stocks" OR "European shares") when:2d',
+    },
+    "": {
+        "CNBC Asia": "https://www.cnbc.com/id/19832390/device/rss/rss.html",
+        "CNBC Europe": "https://www.cnbc.com/id/19794221/device/rss/rss.html",
+    },
+}
+REGION_LIMIT = 25        # newest headlines taken from each of these feeds
+TIME_FIX = {"Korea Herald": -9}   # hours: this feed labels Korean time as GMT
+
+# Words that show which market a headline is about.
+REGION_WORDS = {
+    "cn": r"China|Chinese|Hong Kong|Beijing|Shanghai|Shenzhen|Hang Seng|CSI 300|yuan|renminbi|PBOC|"
+          r"Alibaba|Tencent|BYD|Baidu|Xiaomi|SMIC|Huawei|Xunce|Meituan",
+    "kr": r"(?<!North )Korean?s?|KOSPI|KOSDAQ|Seoul|Samsung|SK hynix|Hyundai|Kia|(?-i:LG)|(?-i:BOK)",
+    "eu": r"Europe(?:an)?|euro ?zone|(?-i:EU|ECB|UK|DAX|BoE)|Germany|German|France|French|Britain|British|"
+          r"London|Italy|Italian|Spain|Spanish|Swiss|Dutch|Nordics?|FTSE|STOXX|CAC 40|Bank of England|"
+          r"Stellantis|ASML|Volkswagen|Commerzbank|UniCredit",
+}
+US_WORDS = (r"(?-i:US|USA)|U\.S\.|America|American|Wall Street|Wall St|Nasdaq|S&P|Dow|(?-i:Fed)|"
+            r"Federal Reserve|Trump|Congress|White House|Washington|New York")
 
 # Tickers you care about: matching headlines get highlighted.
 # Format: "TICKER": ["other names to recognise", ...] (the list may be empty).
@@ -99,7 +137,7 @@ MINOR_PATTERNS = [
     r"\benforcement actions?\b", r"\bapproval of (the )?(application|notice|proposal)s?\b",
 ]
 
-MAX_ITEMS = 250          # how many headlines to show
+MAX_ITEMS = 320          # how many headlines to show
 MAX_FOUND = 40           # how many headlines a company search shows
 BATCH = 25               # headlines translated with one request
 PORT = 8765              # local address of the page: http://127.0.0.1:8765/
@@ -146,7 +184,7 @@ def parse_feed(source, data):
         for child in el:
             name = local(child.tag)
             if name == "title":
-                title = (child.text or "").strip()
+                title = " ".join(html.unescape(child.text or "").split())
             elif name == "link":
                 link = (child.get("href") or child.text or "").strip() or link
             elif name in ("pubDate", "published", "updated", "date"):
@@ -158,21 +196,53 @@ def parse_feed(source, data):
 
 def fetch(source_url):
     source, url = source_url
+    google = url.startswith("google:")
+    if google:
+        url = f"https://news.google.com/rss/search?hl=en-US&gl=US&ceid=US:en&q={quote(url[7:])}"
     req = Request(url, headers={"User-Agent": "Mozilla/5.0 (market-news-script)"})
     try:
         with urlopen(req, timeout=TIMEOUT) as resp:
-            return source, parse_feed(source, resp.read()), None
+            items = parse_feed(source, resp.read())
     except Exception as exc:  # report and keep going
         return source, [], f"{type(exc).__name__}: {exc}"
+    for it in items:
+        if google:  # "Headline - Publisher"
+            title, sep, publisher = it["title"].rpartition(" - ")
+            if sep and title:
+                it["title"], it["source"] = title, publisher
+        if it["date"] and source in TIME_FIX:
+            it["date"] += timedelta(hours=TIME_FIX[source])
+    return source, items, None
+
+
+REGION_RE = {code: re.compile(rf"(?<!\w)(?:{words})(?!\w)", re.I) for code, words in REGION_WORDS.items()}
+US_RE = re.compile(rf"(?<!\w)(?:{US_WORDS})(?!\w)", re.I)
+
+
+def regions_of(title, home):
+    """Markets of a headline; `home` is the market its feed covers, "" if several."""
+    found = {code for code, rx in REGION_RE.items() if rx.search(title)}
+    if home in REGION_RE:
+        return found | {home}
+    # a US or mixed feed: a story only about another market belongs there, not to the US
+    if US_RE.search(title) or tickers_in(title) or (home == "us" and not found):
+        found.add("us")
+    return found
 
 
 def collect():
+    feeds = [("us", name, url) for name, url in FEEDS.items()]
+    feeds += [(home, name, url) for home, group in REGION_FEEDS.items() for name, url in group.items()]
     with ThreadPoolExecutor(max_workers=8) as pool:
-        results = list(pool.map(fetch, FEEDS.items()))
+        results = list(pool.map(lambda feed: fetch(feed[1:]), feeds))
     items, errors = [], []
-    for source, feed_items, error in results:
+    for (home, _, _), (source, feed_items, error) in zip(feeds, results):
         if error:
             errors.append((source, error))
+        if home != "us":
+            feed_items = newest(feed_items, REGION_LIMIT)
+        for it in feed_items:
+            it["r"] = {"us"} if source == "Federal Reserve" else regions_of(it["title"], home)
         items += feed_items
     return newest(items, MAX_ITEMS), errors
 
@@ -181,7 +251,9 @@ def newest(items, limit):
     """Drops repeated headlines and sorts, newest first."""
     unique = {}
     for it in items:
-        unique.setdefault(re.sub(r"\W+", "", it["title"].lower()), it)
+        first = unique.setdefault(re.sub(r"\W+", "", it["title"].lower()), it)
+        if first is not it and "r" in first:  # the same headline from feeds of two markets
+            first["r"] = first["r"] | it.get("r", set())
     epoch = datetime(1970, 1, 1, tzinfo=timezone.utc)
     return sorted(unique.values(), key=lambda i: i["date"] or epoch, reverse=True)[:limit]
 
@@ -381,12 +453,7 @@ def mention_regex(terms, symbol):
 
 def google_news(terms, extra=""):
     query = "(" + " OR ".join(f'"{t}"' for t in terms) + ")" + extra
-    url = f"https://news.google.com/rss/search?hl=en-US&gl=US&ceid=US:en&q={quote(query)}"
-    _, items, error = fetch(("Google News", url))
-    for it in items:  # "Headline - Publisher"
-        title, sep, publisher = it["title"].rpartition(" - ")
-        if sep and title:
-            it["title"], it["source"] = title, publisher
+    _, items, error = fetch(("Google News", "google:" + query))
     return items, error
 
 
@@ -468,7 +535,7 @@ input:focus-visible+.f{outline:2px solid var(--hot);border-radius:4px}
 .dot::before{content:'';width:18px;height:18px;border:2px solid #b4c4b6;border-radius:50%}
 .dot:hover::before{border-color:var(--hot)}
 .dot[aria-pressed=true]::before{background:var(--green);border-color:var(--green);box-shadow:inset 0 0 0 3px #fff}
-#v{gap:7px}#v:hover,#all:hover{color:var(--ink)}#v[aria-pressed=true]{color:var(--ink);font-weight:600;background:var(--green)}
+#v{gap:7px}.tabs .f{color:var(--ink);font-size:15px;font-weight:600}.tabs .f:hover{background:var(--pale)}.tabs .f[aria-pressed=true]{background:var(--green)}.tabs+.bar{padding-top:2px}
 #fav .t{white-space:pre-line}#fav .item:first-child{border-top:2px solid var(--green)}#fav{padding-top:18px}
 .meta{display:flex;flex-wrap:wrap;gap:4px 10px;align-items:center;margin-top:4px;font-size:13px;color:var(--mut)}
 .tk,.mc{color:var(--hot);background:var(--pale);border-radius:6px;padding:1px 8px;font-weight:600}
@@ -481,7 +548,8 @@ input:focus-visible+.f{outline:2px solid var(--hot);border-radius:4px}
 
 # Page texts. The page has a switch between the translation language and English.
 UI = {
-    "en": {"name": "English", "title": "US Market News", "updated": "Updated",
+    "en": {"name": "English", "title": "Market News", "all": "All", "us": "USA", "cn": "China", "kr": "Korea",
+           "eu": "Europe", "updated": "Updated",
            "count": "headlines", "refresh": "page refreshes every 5 min",
            "ph": "Company or number (e.g. Xunce, 3317, NVDA)", "watch": "My companies",
            "macro": "Fed & macro", "minor": "Hide minor news",
@@ -490,7 +558,8 @@ UI = {
            "nofav": "Nothing here yet. Press the circle next to a headline to keep it here.", "yday": "Yesterday",
            "others": "Other matches:", "none": "No news found.",
            "hint": "Not in the current list. Press Search to look for this company's news."},
-    "ru": {"name": "Русский", "title": "Новости рынка США", "updated": "Обновлено",
+    "ru": {"name": "Русский", "title": "Новости рынков", "all": "Все", "us": "США", "cn": "Китай", "kr": "Корея",
+           "eu": "Европа", "updated": "Обновлено",
            "count": "новостей", "refresh": "страница обновляется каждые 5 мин",
            "ph": "Компания или номер (например: Xunce, 3317, NVDA)", "watch": "Мои компании",
            "macro": "ФРС и макро", "minor": "Без мелких новостей",
@@ -499,7 +568,8 @@ UI = {
            "nofav": "Пока пусто. Нажмите кружок рядом с новостью, и она появится здесь.", "yday": "Вчера",
            "others": "Другие совпадения:", "none": "Новостей не найдено.",
            "hint": "В текущем списке нет. Нажмите «Найти», чтобы найти новости этой компании."},
-    "hy": {"name": "Հայերեն", "title": "ԱՄՆ շուկայի նորություններ", "updated": "Թարմացվել է",
+    "hy": {"name": "Հայերեն", "title": "Շուկայի նորություններ", "all": "Բոլորը", "us": "ԱՄՆ", "cn": "Չինաստան",
+           "kr": "Կորեա", "eu": "Եվրոպա", "updated": "Թարմացվել է",
            "count": "նորություն", "refresh": "էջը թարմանում է 5 րոպեն մեկ",
            "ph": "Ընկերություն կամ համար (օր.՝ Xunce, 3317, NVDA)", "watch": "Իմ ընկերությունները",
            "macro": "Fed և մակրո", "minor": "Առանց մանր նորությունների",
@@ -559,6 +629,8 @@ def render(items, errors, lang=None, search=None, typed=""):
         badges = "".join(f'<span class="tk">{html.escape(t)}</span>' for t in hits)
         if macro:
             badges += '<span class="mc" data-i="badge">' + ui["badge"] + "</span>"
+        places = "" if search else "".join(
+            f'<span data-i="{c}">{ui[c]}</span>' for c in ("us", "cn", "kr", "eu") if c in it.get("r", ()))
         trs = {c: v for c, v in it.get("tr", {}).items() if v and v != it["title"]}
         shown = trs.get(lang, it["title"])
         attrs = "".join(f' data-t-{html.escape(c, quote=True)}="{html.escape(v, quote=True)}"'
@@ -566,11 +638,11 @@ def render(items, errors, lang=None, search=None, typed=""):
         hidden = " hidden" if shown == it["title"] else ""
         orig = f'<div class="orig"{hidden}>{html.escape(it["title"])}</div>' if trs else ""
         rows.append(
-            f'<li class="item" data-w="{int(bool(hits))}" data-m="{int(macro)}" data-n="{int(minor)}">'
+            f'<li class="item" data-w="{int(bool(hits))}" data-m="{int(macro)}" data-n="{int(minor)}" data-r="{" ".join(sorted(it.get("r", ())))}">'
             f'<span class="t"{stamp(it["date"])}>{when}</span><div>'
             f'<a href="{html.escape(it["link"], quote=True)}" target="_blank" rel="noopener"{attrs}>'
             f'{html.escape(shown)}</a>{orig}'
-            f'<div class="meta"><span class="s">{html.escape(it["source"])}</span>{badges}</div></div></li>'
+            f'<div class="meta"><span class="s">{html.escape(it["source"])}</span>{places}{badges}</div></div></li>'
         )
     err = "".join(f"<li>{html.escape(s)}: {html.escape(e)}</li>" for s, e in errors)
     err_block = f'<details class="err"><summary><span data-i="failed">{ui["failed"]}</span> ({len(errors)})</summary><ul>{err}</ul></details>' if errors else ""
@@ -589,12 +661,18 @@ def render(items, errors, lang=None, search=None, typed=""):
 <form id="s"><input id="q" type="search" maxlength="80" autocomplete="off" value="{html.escape(typed, quote=True)}" placeholder="{ui["ph"]}" aria-label="{ui["ph"]}"><button id="go" data-i="go">{ui["go"]}</button></form>
 </div></header>
 <main class="in">
-<div class="bar">
-<button type="button" id="v" class="f" aria-pressed="false"><span data-i="fav">{ui["fav"]}</span><b id="vn"></b></button>
-<button type="button" id="all" class="f" data-i="back" hidden>{ui["back"]}</button>
-<label{" hidden" if search else ""}><input id="w" type="checkbox"><span class="f"><span data-i="watch">{ui["watch"]}</span></span></label>
-<label{" hidden" if search else ""}><input id="m" type="checkbox"><span class="f"><span data-i="macro">{ui["macro"]}</span></span></label>
-<label{" hidden" if search else ""}><input id="n" type="checkbox"><span class="f"><span data-i="minor">{ui["minor"]}</span></span></label>
+<div class="bar tabs">
+<button type="button" class="f" data-tab="all" data-i="all">{ui["all"]}</button>
+<button type="button" class="f" data-tab="fav" id="v"><span data-i="fav">{ui["fav"]}</span><b id="vn"></b></button>
+<button type="button" class="f" data-tab="us" data-i="us">{ui["us"]}</button>
+<button type="button" class="f" data-tab="cn" data-i="cn">{ui["cn"]}</button>
+<button type="button" class="f" data-tab="kr" data-i="kr">{ui["kr"]}</button>
+<button type="button" class="f" data-tab="eu" data-i="eu">{ui["eu"]}</button>
+</div>
+<div class="bar" id="filters"{" hidden" if search else ""}>
+<label><input id="w" type="checkbox"><span class="f"><span data-i="watch">{ui["watch"]}</span></span></label>
+<label><input id="m" type="checkbox"><span class="f"><span data-i="macro">{ui["macro"]}</span></span></label>
+<label><input id="n" type="checkbox"><span class="f"><span data-i="minor">{ui["minor"]}</span></span></label>
 </div>
 <div id="feed">
 {header}
@@ -606,6 +684,7 @@ def render(items, errors, lang=None, search=None, typed=""):
 <div class="sub"><span data-i="updated">{ui["updated"]}</span> <span{stamp(datetime.now(timezone.utc))} data-full>{updated}</span> &middot; {len(items)} <span data-i="count">{ui["count"]}</span> &middot; <span data-i="refresh">{ui["refresh"]}</span></div>
 </main>
 <script>
+let tab='all';
 const SEARCH={'true' if search else 'false'},[q,w,m,n]=['q','w','m','n'].map(i=>document.getElementById(i)),li=[...document.querySelectorAll('#list li')];
 // a heading before the first headline of each day, in the visitor's own time zone
 const days=[];
@@ -635,22 +714,22 @@ function f(){{
   li.forEach(e=>{{
     const d=e.dataset;
     // "watchlist only" and "Fed & macro only" together show news matching either one
-    const only=(!w.checked&&!m.checked)||(w.checked&&d.w==='1')||(m.checked&&d.m==='1');
-    e.style.display=(only&&!(n.checked&&d.n==='1')&&e.textContent.toLowerCase().includes(s))?'':'none';
+    const here=tab==='all'||d.r.split(' ').includes(tab),only=(!w.checked&&!m.checked)||(w.checked&&d.w==='1')||(m.checked&&d.m==='1');
+    e.style.display=(here&&only&&!(n.checked&&d.n==='1')&&e.textContent.toLowerCase().includes(s))?'':'none';
   }});
   days.forEach(x=>{{x.h.hidden=x.items.every(e=>e.style.display==='none')}});
-  none.hidden=!s||li.some(e=>e.style.display!=='none');
+  none.hidden=li.some(e=>e.style.display!=='none');none.dataset.i=s?'hint':'none';none.textContent=UI[document.documentElement.lang][none.dataset.i];
   try{{sessionStorage.setItem('q',q.value);[w,m,n].forEach(c=>localStorage.setItem('mn_'+c.id,c.checked?'1':'0'))}}catch(e){{}}
 }}
-q.addEventListener('input',()=>{{if(favOn&&!SEARCH)showFavs(false)}});
-q.oninput=w.onchange=m.onchange=n.onchange=f;f();
+q.addEventListener('input',()=>{{if(favOn&&!SEARCH)showTab('all')}});
+q.oninput=w.onchange=m.onchange=n.onchange=f;
 document.querySelectorAll('[data-ts]').forEach(e=>{{
   const d=new Date(+e.dataset.ts),p=x=>String(x).padStart(2,'0');
   const day=p(d.getDate())+'.'+p(d.getMonth()+1),hm=p(d.getHours())+':'+p(d.getMinutes()),y=d.getFullYear();
   e.textContent='full' in e.dataset?day+'.'+y+' '+hm:hm;
 }});
 // favorites: kept in this browser, with the headline itself, so they stay after the news leaves the feed
-const favBtn=document.getElementById('v'),favList=document.getElementById('fav'),feed=document.getElementById('feed');
+const tabs=[...document.querySelectorAll('[data-tab]')],favList=document.getElementById('fav'),feed=document.getElementById('feed');
 let favOn=false,favs={{}};
 function loadFavs(){{try{{favs=JSON.parse(localStorage.getItem('mn_favs'))||{{}}}}catch(e){{}}}}
 function saveFavs(){{try{{localStorage.setItem('mn_favs',JSON.stringify(favs))}}catch(e){{}}}}
@@ -679,11 +758,14 @@ function drawFavs(){{
   if(!all.length){{const e=document.createElement('li');e.className='nofav';e.textContent=UI[l].nofav;favList.append(e)}}
   paintDots();
 }}
-function showFavs(on){{
-  favOn=on;favBtn.setAttribute('aria-pressed',on);favList.hidden=!on;feed.hidden=on;document.getElementById('all').hidden=!on||SEARCH;
-  document.querySelectorAll('.bar label').forEach(e=>e.hidden=on||SEARCH);
-  try{{on?sessionStorage.setItem('mn_fav','1'):sessionStorage.removeItem('mn_fav')}}catch(e){{}}
-  if(on)drawFavs();
+function showTab(k){{
+  if(SEARCH&&k==='fav'&&favOn)k='';  // on a company's page the second press closes the favorites
+  try{{k&&k!=='all'?sessionStorage.setItem('mn_tab',k):sessionStorage.removeItem('mn_tab')}}catch(e){{}}
+  if(SEARCH&&k&&k!=='fav'){{location.href='/';return}}
+  tab=k;favOn=k==='fav';
+  tabs.forEach(b=>b.setAttribute('aria-pressed',b.dataset.tab===k));
+  favList.hidden=!favOn;feed.hidden=favOn;document.getElementById('filters').hidden=favOn||SEARCH;
+  favOn?drawFavs():f();
 }}
 loadFavs();
 li.forEach(e=>{{
@@ -693,8 +775,8 @@ li.forEach(e=>{{
   e.prepend(dot(x));
 }});
 if(li.some(e=>favs[e.querySelector('a').href]))saveFavs();
-favBtn.onclick=()=>showFavs(!favOn);document.getElementById('all').onclick=()=>showFavs(false);
-document.querySelectorAll('.brand,.back').forEach(a=>a.addEventListener('click',()=>showFavs(false)));
+tabs.forEach(b=>b.onclick=()=>showTab(b.dataset.tab));
+document.querySelectorAll('.brand,.back').forEach(a=>a.addEventListener('click',()=>{{try{{sessionStorage.removeItem('mn_tab')}}catch(e){{}}}}));
 addEventListener('storage',e=>{{if(e.key==='mn_favs'){{loadFavs();favOn?drawFavs():paintDots()}}}});
 // language switch: the page holds both the translated and the original headlines
 const UI={ui_json},btns=[...document.querySelectorAll('.lang button')];
@@ -710,7 +792,9 @@ function setLang(l){{
 let cur=document.documentElement.lang;
 try{{const s=localStorage.getItem('mn_lang');if(!SEARCH&&s&&UI[s])cur=s}}catch(e){{}}
 setLang(cur);
-try{{if(sessionStorage.getItem('mn_fav'))showFavs(true)}}catch(e){{}}
+let start='all';
+try{{start=sessionStorage.getItem('mn_tab')||'all'}}catch(e){{}}
+showTab(SEARCH?(start==='fav'?'fav':''):tabs.some(b=>b.dataset.tab===start)?start:'all');
 const first=cur;
 btns.forEach(b=>b.onclick=()=>{{
   const l=b.dataset.l;
@@ -723,7 +807,7 @@ btns.forEach(b=>b.onclick=()=>{{
 const form=document.getElementById('s'),btn=document.getElementById('go');
 function go(text,l){{
   btn.disabled=true;btn.textContent=UI[cur].wait;
-  try{{sessionStorage.removeItem('q');sessionStorage.removeItem('mn_fav')}}catch(e){{}}
+  try{{sessionStorage.removeItem('q');sessionStorage.removeItem('mn_tab')}}catch(e){{}}
   location.href='/search?q='+encodeURIComponent(text)+'&l='+encodeURIComponent(l);
 }}
 if(location.protocol==='file:')btn.hidden=true;
