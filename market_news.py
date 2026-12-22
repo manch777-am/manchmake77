@@ -23,6 +23,7 @@ import sys
 import threading
 import time
 import webbrowser
+import zlib
 import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
@@ -33,50 +34,83 @@ from urllib.parse import parse_qs, quote, urlencode, urlsplit
 from urllib.request import Request, urlopen
 
 # ---------------------------------------------------------------- settings
-# Add or remove feeds freely. Format: "Display name": "RSS URL".
-# Feed URLs sometimes change; a broken feed is reported and skipped.
-FEEDS = {
-    "CNBC Finance": "https://www.cnbc.com/id/10000664/device/rss/rss.html",
-    "CNBC Top News": "https://www.cnbc.com/id/100003114/device/rss/rss.html",
-    "MarketWatch": "https://feeds.content.dowjones.io/public/rss/mw_realtimeheadlines",
-    "Yahoo Finance": ("https://feeds.finance.yahoo.com/rss/2.0/headline"
-                      "?s=%5EGSPC,NVDA,AAPL,MSFT,TSLA&region=US&lang=en-US"),
-    "Seeking Alpha": "https://seekingalpha.com/market_currents.xml",
-    "Investing.com": "https://www.investing.com/rss/news.rss",
-    "Federal Reserve": "https://www.federalreserve.gov/feeds/press_all.xml",
-}
+# The news come only from these sites. "google:" = found by Google News on that site.
+# Format: (site, market the feed covers or "" if several, address).
+FEEDS = [
+    ("CoinDesk", "crypto", "google:site:coindesk.com when:2d"),
+    ("The Block", "crypto", "https://www.theblock.co/rss.xml"),
+    ("Cointelegraph", "crypto", "https://cointelegraph.com/rss"),
+    ("Decrypt", "crypto", "https://decrypt.co/feed"),
+    ("Bloomberg", "", "https://feeds.bloomberg.com/markets/news.rss"),
+    ("Bloomberg", "", "https://feeds.bloomberg.com/economics/news.rss"),
+    ("Bloomberg", "", "https://feeds.bloomberg.com/technology/news.rss"),
+    ("Bloomberg", "crypto", "https://feeds.bloomberg.com/crypto/news.rss"),
+    ("Bloomberg", "", "google:site:bloomberg.com when:1d"),
+    ("Reuters", "", "google:site:reuters.com (stocks OR shares OR market OR economy OR deal) when:1d"),
+    ("Reuters", "", "google:site:reuters.com/business when:1d"),
+    ("Financial Times", "", "https://www.ft.com/rss/home"),
+    ("Financial Times", "", "https://www.ft.com/markets?format=rss"),
+    ("Financial Times", "", "https://www.ft.com/companies?format=rss"),
+    ("CNBC", "us", "https://www.cnbc.com/id/10000664/device/rss/rss.html"),
+    ("CNBC", "us", "https://www.cnbc.com/id/100003114/device/rss/rss.html"),
+    ("CNBC", "", "https://www.cnbc.com/id/20910258/device/rss/rss.html"),
+    ("CNBC", "", "https://www.cnbc.com/id/19832390/device/rss/rss.html"),
+    ("CNBC", "", "https://www.cnbc.com/id/19794221/device/rss/rss.html"),
+    ("Investing.com", "", "https://www.investing.com/rss/news_25.rss"),
+    ("Investing.com", "", "https://www.investing.com/rss/news_285.rss"),
+    ("Investing.com", "", "https://www.investing.com/rss/news_14.rss"),
+    ("Investing.com", "", "https://www.investing.com/rss/news_11.rss"),
+    ("Investing.com", "crypto", "https://www.investing.com/rss/news_301.rss"),
+]
+ALL_SITES = ("(site:reuters.com OR site:bloomberg.com OR site:ft.com OR site:cnbc.com OR site:investing.com "
+             "OR site:coindesk.com OR site:theblock.co OR site:cointelegraph.com OR site:decrypt.co)")
+FEEDS += [(site, "", f"google:{ALL_SITES} ({words}) when:4d") for site, words in (
+    ("Google News (China)", 'intitle:China OR intitle:Chinese OR intitle:"Hong Kong"'),
+    ("Google News (Korea)", 'intitle:KOSPI OR intitle:Korea OR intitle:Samsung OR intitle:Hynix OR intitle:Hyundai OR intitle:Seoul'),
+    ("Google News (Europe)", 'intitle:Europe OR intitle:European OR intitle:ECB OR intitle:FTSE'),
+)]
+# How the publishers sign on Google News -> the name shown; anything else is not taken.
+SITES = {"bloomberg": "Bloomberg", "reuters": "Reuters", "financial times": "Financial Times", "ft.com": "Financial Times",
+         "cnbc": "CNBC", "investing.com": "Investing.com", "coindesk": "CoinDesk", "the block": "The Block",
+         "cointelegraph": "Cointelegraph", "decrypt": "Decrypt"}
+MAX_AGE = 4              # days; older news are not shown
 
-# Feeds of the other markets. "" = sorted into markets by the words in the headline.
-# "google:" = the latest headlines found by Google News for these words.
-REGION_FEEDS = {
-    "cn": {
-        "SCMP": "https://www.scmp.com/rss/92/feed",
-        "Google News China": 'google:("Hang Seng" OR "Shanghai Composite" OR "Chinese stocks" OR '
-                             '"China stocks" OR "Hong Kong stocks" OR "CSI 300") when:2d',
-    },
-    "kr": {
-        "Korea Herald": "https://www.koreaherald.com/rss/kh_Business",
-        "Google News Korea": 'google:(KOSPI OR KOSDAQ OR "Korean stocks" OR "Samsung Electronics" OR '
-                             '"SK hynix") when:2d',
-    },
-    "eu": {
-        "Euronews": "https://www.euronews.com/rss?format=mrss&level=theme&name=business",
-        "Google News Europe": 'google:("STOXX 600" OR DAX OR "FTSE 100" OR "CAC 40" OR '
-                              '"European stocks" OR "European shares") when:2d',
-    },
-    "crypto": {
-        "The Block": "https://www.theblock.co/rss.xml",
-        "Cointelegraph": "https://cointelegraph.com/rss",
-        "Decrypt": "https://decrypt.co/feed",
-        "Investing.com": "https://www.investing.com/rss/news_301.rss",
-        "Google News Crypto": "google:(Bitcoin OR Ethereum OR crypto OR stablecoin) when:1d",
-    },
-    "": {
-        "CNBC Asia": "https://www.cnbc.com/id/19832390/device/rss/rss.html",
-        "CNBC Europe": "https://www.cnbc.com/id/19794221/device/rss/rss.html",
-    },
-}
-REGION_LIMIT = 25        # newest headlines taken from each of these feeds
+# Small or empty headlines, never shown.
+SMALL_NEWS = [
+    r"\b(?:director|officer|CEO|CFO|COO|EVP|SVP|president|chairman|counsel|insiders?|executive|owner|chief)\b.*"
+    r"\b(?:sells?|sold|buys?|bought|acquires|purchases)\b.*(?:\bstock|\bshares|\$[\d,.]+\b(?! ?b))",
+    r"\$\d{1,3},\d{3}(?!,|\d)(?= (?:in|of|worth|private|stock|shares))",
+    r"price target|\bstock rating\b|\brating (?:reiterated|maintained)|initiat\w+ coverage|reiterat|analyst rating",
+    r"\b(?:declares?|announces?|raises?|hikes?)\b.*\bdividend|\bdividend of\b|reverse (?:stock )?split|private placement",
+    r"transcript|earnings call|to present at|conference call|annual (?:general )?meeting|media kit",
+    r"stock price|share news|latest (?:crypto )?news|prediction market$|exchange rate$|latest .* news and analysis",
+    r"\b(?:podcast|video|newsletter|quiz|crossword|photos?|in pictures|watch live|live updates|opinion|editorial|letter)\b:?",
+    r"here[’']?s (?:what|how|why)|here is|what to (?:know|watch|expect)|things to|how to\b|should you|\bcramer\b|"
+    r"stocks? to (?:buy|watch|own)|best (?:stocks|performing|credit)|\btop \d+|^\d+ |our (?:club|portfolio)|\binvesting club\b",
+    r"\b(?:technical analysis|price prediction|price analysis|presale|sponsored|morning minute|week ahead|"
+    r"daybook|what happened in crypto|markets? daily|horoscope|recipe|gift guide|trend of the year|year in review)\b",
+    r"^(?:op-?ed|commentary|analysis|factbox|explainer|exclusive interview|interview|review|state of|cnbc[’']?s|breakingviews)\b|"
+    r"\bmorning bid\b|think twice|in bearish trade|in bullish trade|\bfutures -$|charts and data|side hustle|"
+    r"^\S+ (?:falls|climbs) \d+% in",
+    # small economies, unless the sum is in billions (checked below)
+    r"^(?!.*(?:billion|trillion|\dbn)).*\b(?:Fiji|Peru|Senegal|Sri Lanka|Malaysia|Kenya|Ghana|Nigeria|Latvia|Lithuania|Estonia|"
+    r"Chile|Colombia|Ecuador|Bolivia|Uruguay|Paraguay|Pakistan|Bangladesh|Nepal|Zambia|Uganda|Ethiopia|Tunisia|Morocco|"
+    r"Croatia|Serbia|Bulgaria|Romania|Slovakia|Slovenia|New Zealand|RBNZ|Philippines|Thailand|Cambodia|Laos|Mongolia)\b",
+    r"^(?:why|how|what|who|when|where|is|are|can|will|does|do|should)\b|\?$",
+    r"\b(?:que|los|las|del|para|con|una)\b.*\b(?:que|de|el|la|en|los|las)\b",
+    r"^(?!.*\b(?:U\.?S\.?|Germany|U\.?K\.?|China|Hong Kong|Korea|Japan)\b).*\b(?:stocks|shares) (?:higher|lower|mixed) at close",
+]
+# A headline must be about markets, business or an event that moves them.
+MARKET_WORDS = (
+    r"stocks?|shares?|shareholders?|markets?|bonds?|yields?|treasur(?:y|ies)|rates?|inflation|econom\w+|gdp|central banks?|"
+    r"(?-i:Fed|ECB|BOJ|BOE|PBOC|IMF|SEC|CFTC|OPEC\+?|IPO|ETFs?|CEO|AI|EU|GDP|CPI|FDA|M&A)|federal reserve|tariffs?|sanctions?|"
+    r"trade|exports?|imports?|oil|crude|brent|gas|lng|gold|silver|copper|commodit\w+|dollar|euro|yuan|yen|currenc\w+|"
+    r"deals?|mergers?|acqui\w+|buyout|takeover|stake|listing|earnings|profits?|revenues?|sales|guidance|billion|trillion|"
+    r"layoffs?|jobs?|payrolls?|jobless|unemployment|banks?|lenders?|funds?|investors?|chips?|chipmakers?|semiconductors?|"
+    r"bankrupt\w*|defaults?|debt|deficit|budget|regulators?|antitrust|nasdaq|dow|s&p|wall street|kospi|nikkei|stoxx|ftse|dax|"
+    r"war|invasion|missiles?|airstrikes?|ceasefire|blockade|strait|tankers?|recession|manufactur\w+|factor(?:y|ies)|supply|"
+    r"lawsuits?|sue[sd]?|settlement|fined|consumer (?:confidence|spending|prices)|lending|benchmarks?|retail\w*|Iran|Hormuz|Taiwan|"
+    r"data cent(?:er|re)s?|automakers?|airlines?|drugmakers?|insurers?|valuation|fundraising|startup|hedge")
 TIME_FIX = {"Korea Herald": -9}   # hours: this feed labels Korean time as GMT
 
 # Words that show which market a headline is about.
@@ -90,7 +124,8 @@ REGION_WORDS = {
           r"London|Italy|Italian|Spain|Spanish|Swiss|Dutch|Nordics?|FTSE|STOXX|CAC 40|Bank of England|"
           r"Stellantis|ASML|Volkswagen|Commerzbank|UniCredit",
 }
-US_WORDS = (r"(?-i:US|USA)|U\.S\.|America|American|Wall Street|Wall St|Nasdaq|S&P|Dow|(?-i:Fed)|"
+US_WORDS = (r"OpenAI|Anthropic|SpaceX|Intel|AMD|Micron|Boeing|JPMorgan|Goldman|Palantir|Oracle|Walmart|Pfizer|Nike|"
+            r"(?-i:US|USA|FDA|SEC|FTC)|U\.S\.|America|American|Wall Street|Wall St|Nasdaq|S&P|Dow|(?-i:Fed)|"
             r"Federal Reserve|Trump|Congress|White House|Washington|New York")
 
 # Tickers you care about: matching headlines get highlighted.
@@ -148,6 +183,8 @@ STOCKS = {
     "MC.PA": ["LVMH"], "KER.PA": ["Kering"], "AIR.PA": ["Airbus"], "NOVO-B.CO": ["Novo Nordisk"],
     "BP.L": ["BP"], "SHEL.L": ["Shell"], "AZN.L": ["AstraZeneca"],
 }
+# Companies named with an everyday word: these names are looked for in the headlines instead.
+OTHER_NAMES = {"MSTR": ["MicroStrategy", "Strategy's", "Strategy\u2019s", "Saylor"]}
 # Opinion pieces that are not the reason of any move.
 NOT_EVENT = (r"fair value|under ?valued|over ?valued|better value|value stock|featured highlights|zacks|"
              r"\bbuy now\b|should you|stocks? to (?:buy|watch)|bull case|moving average|\bbargain\b|"
@@ -225,7 +262,29 @@ def parse_feed(source, data):
     return items
 
 
+RECENT = {}              # Google News question -> (time, headlines)
+
+
 def fetch(source_url):
+    """Loads a feed. Google News is asked the same thing once in 10 minutes; if it refuses,
+    the headlines received before are used."""
+    source, url = source_url
+    if not url.startswith("google:"):
+        return load_feed(source_url)
+    when, kept = RECENT.get(url, (0, []))
+    if time.time() - when < 600:
+        return source, [dict(it) for it in kept], None
+    _, items, error = load_feed(source_url)
+    if error:
+        return source, [dict(it) for it in kept], None if kept else error
+    if len(RECENT) > 150:  # forget the oldest questions
+        for old in sorted(RECENT, key=lambda u: RECENT[u][0])[:75]:
+            RECENT.pop(old, None)
+    RECENT[url] = time.time(), [dict(it) for it in items]
+    return source, items, None
+
+
+def load_feed(source_url):
     source, url = source_url
     google = url.startswith("google:")
     if google:
@@ -262,25 +321,136 @@ def regions_of(title, home):
 
 
 # pages of price widgets and bets that Google lists among the news
-NOT_NEWS_RE = re.compile(r"prediction market$|exchange rate$|stock price, news, quote", re.I)
+NOT_NEWS_RE = re.compile(r"prediction market$|exchange rate$|stock price\b|share news|share price|news today|:HKG|\bsummary$|company profile|profile and biography|^firstft", re.I)
+
+
+SMALL_RE = re.compile("|".join(SMALL_NEWS), re.I)
+MARKET_RE = re.compile(rf"(?<!\w)(?:{MARKET_WORDS})(?!\w)", re.I)
+MILLIONS_RE = re.compile(r"[$\u20ac\u00a3]\s?([\d.,]+)\s?(?:million|mln|M)\b")
+
+
+def site_of(source):
+    """The site's name as shown on the page, or None if it is not one of ours."""
+    low = source.lower()
+    return next((name for sign, name in SITES.items() if low.startswith(sign)), None)
+
+
+def is_small(title):
+    if SMALL_RE.search(title) or NOT_NEWS_RE.search(title):
+        return True
+    sums = [float(x.replace(",", "") or 0) for x in MILLIONS_RE.findall(title) if x.strip(".,")]
+    return bool(sums) and max(sums) < 50 and not re.search(r"billion|trillion|\d ?(?:bn|tn|B)\b|hack|exploit", title)
+
+
+def worth_showing(title):
+    return not is_small(title) and bool(
+        MARKET_RE.search(title) or REGION_RE["crypto"].search(title) or symbols_of({"title": title}))
 
 
 def collect():
-    feeds = [("us", name, url) for name, url in FEEDS.items()]
-    feeds += [(home, name, url) for home, group in REGION_FEEDS.items() for name, url in group.items()]
     with ThreadPoolExecutor(max_workers=8) as pool:
-        results = list(pool.map(lambda feed: fetch(feed[1:]), feeds))
+        results = list(pool.map(lambda feed: fetch((feed[0], feed[2])), FEEDS))
+    oldest = datetime.now(timezone.utc) - timedelta(days=MAX_AGE)
     items, errors = [], []
-    for (home, _, _), (source, feed_items, error) in zip(feeds, results):
+    for (_, home, _), (source, feed_items, error) in zip(FEEDS, results):
         if error:
             errors.append((source, error))
-        if home != "us":
-            feed_items = newest(feed_items, REGION_LIMIT)
-        feed_items = [it for it in feed_items if not NOT_NEWS_RE.search(it["title"])]
-        for it in feed_items:
-            it["r"] = {"us"} if source == "Federal Reserve" else regions_of(it["title"], home)
-        items += feed_items
-    return newest(items, MAX_ITEMS), errors
+        for it in newest(feed_items, 100):
+            it["source"] = site_of(it["source"])
+            if it["source"] and it["date"] and it["date"] > oldest and not is_small(it["title"]):
+                it["r"] = regions_of(it["title"], home)
+                items.append(it)
+    items = newest(items, 1000)
+    words = [(it["source"], words_of(it["title"])) for it in items]
+
+    def well_covered(i):  # told by three of the sites: important even without market words
+        mine = words[i][1]
+        return len({site for site, w in words if len(mine & w) >= max(3, 0.5 * min(len(mine), len(w)))}) >= 3
+
+    items = [it for i, it in enumerate(items) if worth_showing(it["title"]) or "crypto" in it["r"] or well_covered(i)][:MAX_ITEMS]
+    mark_big(items)
+    return items, errors
+
+
+# ---------------------------------------------------------- big news
+# (how much it counts, pattern). A story is big from BIG_SCORE points; every other site
+# that reports the same story adds one point, so one headline alone is never enough.
+BIG_SCORE = 4
+BANKS = r"(?-i:Fed|ECB|BOJ|BOE|PBOC)\b|Federal Reserve|European Central Bank|Bank of (?:Japan|England|Korea)|People[’']s Bank"
+THINGS = (r"S&P 500|Nasdaq|\bDow\b|Wall St(?:reet)?|(?:US|U\.S\.|global|Asian|European|chip|tech|bank) (?:stocks|shares)|KOSPI|Nikkei|"
+          r"Hang Seng|STOXX|\bDAX\b|FTSE|bitcoin|ether(?:eum)?|crypto|oil|crude|Brent|gold|dollar|yen|euro|yuan|Treasur\w+")
+BIG_NEWS = [
+    (3, rf"(?:{BANKS}).*\b(?:cuts?|raises?|hikes?|lifts?|holds?|leaves?|keeps?|slashes)\b.*\brates?\b"),
+    (3, rf"(?:{THINGS}).*\b(?:crash\w*|plunge[sd]?|plummet\w*|tumble[sd]?|meltdown|soars?|surges?|circuit breaker|trading halt\w*)\b"),
+    (3, rf"(?:{THINGS}).*\b(?:worst|best|biggest|steepest) (?:day|week|month|drop|fall|gain|rally|loss|daily)"),
+    (2, rf"(?:{THINGS}).*\b(?:record|all-time) (?:high|low)"),
+    (3, r"\b(?:files? for (?:bankruptcy|chapter 11)|goes bankrupt|collapses|bailout|defaults? on|emergency (?:rate|meeting|loan))\b"),
+    (3, r"\b(?:declares? war|invades?|invasion of|nuclear (?:strike|weapon)|state of emergency|martial law|assassinat\w+)\b"),
+    (2, r"\b(?:ceasefire|peace deal|airstrikes?|strikes? (?:on )?(?:Iran|Israel|Taiwan|Russia|Ukraine)|blockade|closes? .*Strait)\b"),
+    (2, r"\b(?:impose[sd]?|announce[sd]?|approve[sd]?|signs?|passe[sd]|lifts?|bans?|halts?|sends?)\b.*\b(?:tariffs?|sanctions?|export|curbs|chip bill|shutdown)\b"),
+    (2, r"\b(?:tariffs?|sanctions?|export (?:curbs|controls?|ban)|chip (?:bill|curbs))\b.*\b(?:approved|passed|signed|imposed|take effect|vetoe[sd])\b"),
+    (2, r"\b(?:CEO|chief executive|chairman|Fed chair\w*)\b.*\b(?:resigns?|steps? down|ousted|fired|dies|arrested|charged)\b"),
+    (2, r"\b(?:Moody[’']?s|Fitch|S&P(?! 500))\b.*\b(?:cuts|downgrades|strips)\b|\b(?:cut|downgraded|stripped)\b.* by (?:Moody|Fitch|S&P)"),
+    (2, r"\b(?:inflation|CPI|payrolls|jobless|unemployment|GDP)\b.*\b(?:surges?|jumps?|soars?|unexpectedly|hottest|highest|slumps?|shrinks?|contracts?)\b"),
+    (3, r"\b(?:hacked|hack|exploit\w*|stolen|drained)\b.*(?:\$\d{3}|\bbillion)|\$(?:\d{3}[\d.,]*\s?(?:million|M)|[\d.,]+\s?(?:billion|B))\b.*\b(?:hack|exploit|stolen|drained)\b"),
+    (2, r"\bhalts? (?:withdrawals|trading)\b"),
+]
+BIG_RES = [(points, re.compile(pattern, re.I)) for points, pattern in BIG_NEWS]
+MAYBE_RE = re.compile(r"\b(?:may|might|could|would|likely|poised|expect\w*|set to|ahead of|await\w*|bets?|eyes|risks?|"
+                      r"forecasts?|predicts?|outlook|analysts?|analysis|factbox|if|since|despite|even after|year of)\b", re.I)
+DEAL_RE = re.compile(r"\b(?:to buy|buys|acquires?|to acquire|merger?|takeover|buyout|deal)\b", re.I)
+BILLIONS_RE = re.compile(r"[$\u20ac\u00a3]\s?([\d.]+)\s?(?:billion|bn|B)\b")
+STOP = set("""after amid from with that this over into more than says said will have been were their about first year
+years week today near what when they them near still against under global markets market stocks stock shares news""".split())
+ALERTS = []              # big stories, newest first; the page asks for them every minute
+
+
+def points_of(title):
+    score = max((points for points, rx in BIG_RES if rx.search(title)), default=0)
+    sums = [float(x) for x in BILLIONS_RE.findall(title) if x.strip(".")]
+    if sums and max(sums) >= 10 and DEAL_RE.search(title):
+        score = max(score, 3)
+    percents = [float(x) for x in re.findall(r"(\d+(?:\.\d+)?)%", title)]
+    if percents and (RISE_RE.search(title) or FALL_RE.search(title)):
+        top = max(percents)
+        if top >= 5 and re.match(rf"(?:\W*\w+\W+){{0,3}}(?:{THINGS})", title, re.I) or top >= 10 and symbols_of({"title": title}):
+            score = max(score, 3)
+    return score - 2 if MAYBE_RE.search(title) else score
+
+
+def words_of(title):
+    return {w[:5] for w in re.findall(r"[a-z]{3,}", title.lower()) if len(w) > 3 and w not in STOP}
+
+
+def mark_big(items):
+    """Sets it["big"] for the first headline of every big story and adds the story to ALERTS."""
+    fresh = [it for it in items if datetime.now(timezone.utc) - it["date"] < timedelta(hours=30)]
+    words = [words_of(it["title"]) for it in fresh]
+    used = set()
+    order = sorted(range(len(fresh)), key=lambda i: points_of(fresh[i]["title"]), reverse=True)
+    for i in order:
+        score = points_of(fresh[i]["title"])
+        if score < 2:
+            break
+        if i in used:
+            continue
+        same = [j for j in range(len(fresh)) if j != i and j not in used
+                and abs((fresh[j]["date"] - fresh[i]["date"]).total_seconds()) < 12 * 3600
+                and len(words[i] & words[j]) >= max(3, 0.4 * min(len(words[i]), len(words[j])))]
+        others = {fresh[j]["source"] for j in same} - {fresh[i]["source"]}
+        used.update([i, *same])
+        if not others or score + len(others) < BIG_SCORE:
+            continue
+        fresh[i]["big"] = True
+        titles = {fresh[j]["title"] for j in [i, *same]}
+        known = next((a for a in ALERTS if a["titles"] & titles
+                      or len(a["words"] & words[i]) >= max(3, 0.4 * min(len(a["words"]), len(words[i])))), None)
+        if known:
+            known["titles"] |= titles
+        else:
+            ALERTS.insert(0, {"id": f"{zlib.crc32(fresh[i]['title'].encode()):x}", "titles": titles,
+                              "words": words[i], "item": fresh[i], "sites": sorted({fresh[i]["source"]} | others)})
+    del ALERTS[30:]
 
 
 def newest(items, limit):
@@ -519,24 +689,29 @@ def search_company(typed, known=()):
         terms = company_terms(best, typed)
         mention = mention_regex(terms, best["symbol"])
         # words like "stock" keep other meanings of names such as Apple or Target away
-        batches = [google_news(terms, " (stock OR shares OR company OR earnings)")]
-        if len(batches[0][0]) < 60:  # a rarely covered company: take everything about it
-            batches[0][0].extend(google_news(terms)[0])
-        _, items, error = fetch(("Yahoo Finance", "https://feeds.finance.yahoo.com/rss/2.0/headline"
-                                 f"?s={quote(best['symbol'])}&region=US&lang=en-US"))
-        batches.append((items, error))
+        batches = [google_news(terms, f" {ALL_SITES}")]
     else:
         best, terms = {"symbol": "", "name": typed, "exch": ""}, [typed]
         mention = re.compile(rf"(?<!\w){re.escape(typed)}(?!\w)", re.I)
-        batches = [google_news(terms)]
-    for (_, error), source in zip(batches, ("Google News", "Yahoo Finance")):
+        batches = [google_news(terms, f" {ALL_SITES}")]
+    for _, error in batches:
         if error:
-            errors.append((source, error))
+            errors.append(("Google News", error))
     items = [{k: v for k, v in it.items() if k != "tr"} for it in known]
     for batch, _ in batches:
         items += batch
-    items = [it for it in items if mention.search(NOT_COMPANY_RE.sub(" ", it["title"]))]
-    return {**best, "others": found[1:6]}, newest(items, MAX_FOUND), errors
+
+    def about(found):
+        return [it for it in found if mention.search(NOT_COMPANY_RE.sub(" ", it["title"]))
+                and not NOT_NEWS_RE.search(it["title"])
+                # a page called just by the company's name is not news
+                and len(it["title"].split()) > len(best["name"].split()) + 1]
+
+    items = [{**it, "source": site_of(it["source"])} for it in about(items) if site_of(it["source"])]
+    other = not items
+    if other:  # a company our sites never write about: better other sites than an empty page
+        items = about(google_news(terms, " (stock OR shares OR company OR earnings)")[0])
+    return {**best, "others": found[1:6], "other": other and bool(items)}, newest(items, MAX_FOUND), errors
 
 
 # ------------------------------------------------------------ screener
@@ -544,9 +719,9 @@ YAHOO = "https://query1.finance.yahoo.com"
 BAR = 900                # seconds between two prices of a chart
 NOT_EVENT_RE = re.compile(NOT_EVENT, re.I)
 RISE_RE = re.compile(RISE_WORDS, re.I)
-FALL_RE = re.compile(r"\b(?:fell|falls?|falling|drop(?:s|ped)?|plunge[sd]?|sinks?|sank|slides?|slid|tumble[sd]?|slumps?)\b", re.I)
+FALL_RE = re.compile(r"\b(?:fell|falls?|falling|drop(?:s|ped)?|plunge[sd]?|sinks?|sank|slides?|slid|tumble[sd]?|slumps?|craters?|cratered)\b", re.I)
 REASON_RE = re.compile(r"\b(?:as|after|on|amid|following|due to|thanks to)\b", re.I)
-SAFE_COINS = {"BTC", "ETH", "SOL", "XRP", "ZEC", "DOGE", "BNB", "LTC"}  # tickers no company shares
+SAFE_COINS = {"BTC", "ETH", "SOL", "XRP", "ZEC", "BNB", "LTC"}  # tickers no company shares
 LISTED_RE = re.compile(r"\((?:NASDAQ|NYSE|AMEX)[^:()]*:\s*([A-Z][A-Z.]{0,5})\)", re.I)
 LOOKED = {}              # name in a headline -> ticker or None; saves repeated lookups
 HK_NUMBER_RE = re.compile(r"\((0\d{4})\)")
@@ -729,14 +904,21 @@ def find_movers(items):
                            "zone": meta.get("gmtoffset") or 0})
     rising.sort(key=lambda m: m["rise"], reverse=True)
 
+    # the news about all of them, eight names per question
+    names = [(OTHER_NAMES.get(m["symbol"]) or company_terms({**m, "symbol": m["show"]}, ""))[0] for m in rising[:56]]
+    asks = ["google:(" + " OR ".join(f'"{x}"' for x in names[i:i + 8]) + f") {ALL_SITES} when:3d"
+            for i in range(0, len(names), 8)]
+    pool_news = list(items)
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        for _, found, _ in pool.map(lambda ask: fetch(("Google News", ask)), asks):
+            for it in found:
+                it["source"] = site_of(it["source"])
+                if it["source"] and not is_small(it["title"]):
+                    pool_news.append(it)
+
     def add_news(m):
-        terms = company_terms({**m, "symbol": m["show"]}, "")
-        found = fetch(("Yahoo Finance", "https://feeds.finance.yahoo.com/rss/2.0/headline"
-                       f"?s={quote(m['symbol'])}&region=US&lang=en-US"))[1]
-        if "." in m["symbol"]:  # Yahoo has little news about companies outside the US
-            found += google_news(terms, " (stock OR shares) when:3d")[0]
-        if is_crypto(m["symbol"]):
-            found += items
+        terms = OTHER_NAMES.get(m["symbol"]) or company_terms({**m, "symbol": m["show"]}, "")
+        found = list(pool_news)
         # a coin's ticker may also be a company's (DASH): then only the full name counts
         mention = mention_regex(terms, "" if is_crypto(m["symbol"]) and m["show"] not in SAFE_COINS else m["show"])
         found = [it for it in found if mention.search(NOT_COMPANY_RE.sub(" ", it["title"]))] + TAGGED.get(m["symbol"], [])
@@ -757,7 +939,7 @@ def find_movers(items):
         return m
 
     with ThreadPoolExecutor(max_workers=6) as pool:
-        movers = [m for m in pool.map(add_news, rising[:70]) if m["news"]]
+        movers = [m for m in pool.map(add_news, rising[:56]) if m["news"]]
     coins = [m for m in movers if is_crypto(m["symbol"])][:MAX_CRYPTO]
     movers = [m for m in movers if not is_crypto(m["symbol"])][:MAX_MOVERS - len(coins)] + coins
     movers.sort(key=lambda m: (m["to"] is None, m["rise"]), reverse=True)
@@ -784,7 +966,7 @@ form,.intro{max-width:760px}
 .brand::before{content:'';display:inline-block;width:13px;height:13px;margin-right:8px;background:var(--green);border-radius:0 60% 50% 60%}
 .brand{font-weight:700;font-size:18px;letter-spacing:-.02em}
 .lang{display:flex;gap:14px;font-size:14px;color:var(--mut)}
-.lang button{padding:0;min-height:44px}.lang button[aria-pressed=true]{color:var(--ink);font-weight:600;text-decoration:underline;text-decoration-color:var(--green);text-decoration-thickness:3px;text-underline-offset:6px}
+.lang button{padding:0;min-height:44px}#bell{display:flex;align-items:center;gap:6px;margin-right:6px}#bell[aria-pressed=true]{color:var(--ink);font-weight:600}#bell[aria-pressed=true] svg{fill:var(--green)}.lang button[data-l][aria-pressed=true]{color:var(--ink);font-weight:600;text-decoration:underline;text-decoration-color:var(--green);text-decoration-thickness:3px;text-underline-offset:6px}
 h1{font-size:clamp(22px,1.2vw + 18px,34px);line-height:1.25;letter-spacing:-.02em;font-weight:600;margin:36px 0 16px}
 .found h1{display:none}.found form{margin-top:24px}
 form{display:flex;align-items:center;border:1px solid #c3d2c3;border-radius:12px;padding:4px}
@@ -816,6 +998,8 @@ form:focus-within{border-color:var(--hot)}
 @media(min-width:561px){#landlist{right:auto;left:0}}
 #fav .t,#mov .t{white-space:pre-line}#fav{margin-top:18px;border-top:2px solid var(--green)}
 .meta{display:flex;flex-wrap:wrap;gap:4px 10px;align-items:center;margin-top:4px;font-size:13px;color:var(--mut)}
+.big{color:var(--ink);background:var(--green);border-radius:6px;padding:1px 8px;font-weight:700}
+#say{position:fixed;z-index:9;left:50%;bottom:max(20px,env(safe-area-inset-bottom));transform:translateX(-50%);width:max-content;max-width:min(92vw,460px);padding:14px 18px;background:var(--bg);border:2px solid var(--green);border-radius:12px;box-shadow:0 10px 28px rgba(20,50,30,.18);font-size:15px;cursor:pointer}#say a{font-weight:600}
 .tk,.mc{color:var(--hot);background:var(--pale);border-radius:6px;padding:1px 8px;font-weight:600}
 .intro{color:var(--mut);font-size:14px;margin:20px 0 0}
 .mv{display:flex;flex-direction:column;padding:26px 0 6px;border-bottom:2px solid var(--green)}.mv .item:last-child{border:0}
@@ -829,14 +1013,14 @@ form:focus-within{border-color:var(--hot)}
 #none,.nofav{padding:36px 0;color:var(--mut)}
 .err{padding-top:20px;color:var(--mut);font-size:13px}.err summary{cursor:pointer}
 .sub{padding:28px 0 40px;color:var(--mut);font-size:13px}
-@media(max-width:560px){.tabs{gap:4px 2px;margin-left:-9px}.tabs .f{padding:0 9px;font-size:14px}.item{grid-template-columns:34px 46px minmax(0,1fr)}h1{margin-top:24px}}
+@media(max-width:560px){#bell span{display:none}#bell{min-width:32px;justify-content:center}.tabs{gap:4px 2px;margin-left:-9px}.tabs .f{padding:0 9px;font-size:14px}.item{grid-template-columns:34px 46px minmax(0,1fr)}h1{margin-top:24px}}
 """
 
 
 # Page texts. The page has a switch between the translation language and English.
 UI = {
     "en": {"name": "English", "title": "Market News", "all": "All", "crypto": "Crypto", "mov": "Screener", "movintro": "Stocks and crypto that rose more than 3% in a day and had news. The line turns green at the most likely news.",
-           "loadmov": "Loading the prices, this takes about a minute...", "nomov": "No such news right now.", "since": "since the news", "close": "previous close", "ago": "24 hours ago", "h24": "24 h", "lands": "Countries", "us": "USA", "cn": "China", "kr": "Korea",
+           "othersites": "The 9 chosen sites have no news about this company, so these are from other sites.", "big": "Important", "bell": "Notifications", "bellon": "Notifications are on. Important news will appear here while the site is open in the browser.", "belloff": "Notifications are off.", "bellno": "The browser blocks notifications for this site. Allow them in the browser settings. Until then important news will appear on the page itself.", "loadmov": "Loading the prices, this takes about a minute...", "nomov": "No such news right now.", "since": "since the news", "close": "previous close", "ago": "24 hours ago", "h24": "24 h", "lands": "Countries", "us": "USA", "cn": "China", "kr": "Korea",
            "eu": "Europe", "updated": "Updated",
            "count": "headlines", "refresh": "page refreshes every 5 min",
            "ph": "Company or number (e.g. Xunce, 3317, NVDA)", "badge": "Fed & macro", "failed": "Feeds that failed",
@@ -845,7 +1029,7 @@ UI = {
            "others": "Other matches:", "none": "No news found.",
            "hint": "Not in the current list. Press Search to look for this company's news."},
     "ru": {"name": "Русский", "title": "Новости рынков", "all": "Все", "crypto": "Крипто", "mov": "Скринер", "movintro": "Акции и криптовалюты, которые выросли за день больше чем на 3% и по которым вышли новости. Линия становится зелёной с самой вероятной новости.",
-           "loadmov": "Цены загружаются, это займёт около минуты...", "nomov": "Сейчас таких новостей нет.", "since": "после новости", "close": "прошлое закрытие", "ago": "24 часа назад", "h24": "24 ч", "lands": "Страны", "us": "США", "cn": "Китай", "kr": "Корея",
+           "othersites": "На 9 выбранных сайтах нет новостей об этой компании, поэтому показаны другие источники.", "big": "Важно", "bell": "Уведомления", "bellon": "Уведомления включены. Важные новости будут приходить, пока сайт открыт в браузере.", "belloff": "Уведомления выключены.", "bellno": "Браузер блокирует уведомления для этого сайта. Разрешите их в настройках браузера. А пока важные новости будут появляться на самой странице.", "loadmov": "Цены загружаются, это займёт около минуты...", "nomov": "Сейчас таких новостей нет.", "since": "после новости", "close": "прошлое закрытие", "ago": "24 часа назад", "h24": "24 ч", "lands": "Страны", "us": "США", "cn": "Китай", "kr": "Корея",
            "eu": "Европа", "updated": "Обновлено",
            "count": "новостей", "refresh": "страница обновляется каждые 5 мин",
            "ph": "Компания или номер (например: Xunce, 3317, NVDA)", "badge": "ФРС и макро", "failed": "Не загрузились источники",
@@ -854,7 +1038,7 @@ UI = {
            "others": "Другие совпадения:", "none": "Новостей не найдено.",
            "hint": "В текущем списке нет. Нажмите «Найти», чтобы найти новости этой компании."},
     "hy": {"name": "Հայերեն", "title": "Շուկայի նորություններ", "all": "Բոլորը", "crypto": "Կրիպտո", "mov": "Սքրիներ", "movintro": "Բաժնետոմսեր և կրիպտո, որոնք մեկ օրում աճել են 3%-ից ավելի և նորություն ունեն։ Գիծը կանաչում է ամենահավանական նորության պահից։",
-           "loadmov": "Գները բեռնվում են, մոտ մեկ րոպե սպասիր...", "nomov": "Հիմա այդպիսի նորություն չկա։", "since": "նորությունից հետո", "close": "նախորդ փակումը", "ago": "24 ժամ առաջ", "h24": "24 ժամ", "lands": "Երկրներ", "us": "ԱՄՆ", "cn": "Չինաստան",
+           "othersites": "Ընտրված 9 կայքում այս ընկերության մասին նորություն չկա, դրա համար ցույց ենք տալիս այլ աղբյուրներից։", "big": "Կարևոր", "bell": "Ծանուցումներ", "bellon": "Ծանուցումները միացված են։ Կարևոր նորությունները կգան, քանի դեռ կայքը բաց է բրաուզերում։", "belloff": "Ծանուցումներն անջատված են։", "bellno": "Բրաուզերն արգելում է այս կայքի ծանուցումները։ Թույլատրիր դրանք բրաուզերի կարգավորումներում։ Մինչ այդ կարևոր նորությունները կհայտնվեն հենց էջի վրա։", "loadmov": "Գները բեռնվում են, մոտ մեկ րոպե սպասիր...", "nomov": "Հիմա այդպիսի նորություն չկա։", "since": "նորությունից հետո", "close": "նախորդ փակումը", "ago": "24 ժամ առաջ", "h24": "24 ժամ", "lands": "Երկրներ", "us": "ԱՄՆ", "cn": "Չինաստան",
            "kr": "Կորեա", "eu": "Եվրոպա", "updated": "Թարմացվել է",
            "count": "նորություն", "refresh": "էջը թարմանում է 5 րոպեն մեկ",
            "ph": "Ընկերություն կամ համար (օր.՝ Xunce, 3317, NVDA)", "badge": "Fed և մակրո", "failed": "Չբեռնված աղբյուրներ",
@@ -893,7 +1077,8 @@ def search_header(info, typed, lang, ui):
     if others:
         others = f'<div class="oth"><span data-i="others">{ui["others"]}</span> {others}</div>'
     return (f'<a class="back" href="/">&larr; <span data-i="back">{ui["back"]}</span></a>'
-            f'<div class="co"><b>{esc(info["name"])}</b> <span>{where}</span></div>{others}')
+            f'<div class="co"><b>{esc(info["name"])}</b> <span>{where}</span></div>{others}'
+            + (f'<p class="intro" data-i="othersites">{ui["othersites"]}</p>' if info.get("other") else ""))
 
 
 CURRENCY = {"USD": "$", "EUR": "\u20ac", "GBP": "\u00a3", "KRW": "\u20a9", "HKD": "HK$", "GBp": "p "}
@@ -902,6 +1087,8 @@ CURRENCY = {"USD": "$", "EUR": "\u20ac", "GBP": "\u00a3", "KRW": "\u20a9", "HKD"
 def news_row(it, lang, ui, places="", extra=""):
     hits, macro = classify(it["title"])
     badges = "".join(f'<span class="tk">{html.escape(t)}</span>' for t in hits)
+    if it.get("big") and not extra:
+        badges = '<span class="big" data-i="big">' + ui["big"] + "</span>" + badges
     if macro:
         badges += '<span class="mc" data-i="badge">' + ui["badge"] + "</span>"
     trs = {c: v for c, v in it.get("tr", {}).items() if v and v != it["title"]}
@@ -972,7 +1159,7 @@ def render(items, errors, lang=None, search=None, typed="", movers=(), loading=F
 <title>{ui["title"]}</title>
 {FONTS}<style>{STYLE}</style></head><body{' class="found"' if search else ""}>
 <header><div class="in">
-<div class="top"><a class="brand" href="/">manchmake</a><div class="lang">{buttons}</div></div>
+<div class="top"><a class="brand" href="/">manchmake</a><div class="lang"><button type="button" id="bell" aria-pressed="false" title="{ui["bell"]}"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9a6 6 0 0 1 12 0c0 6 2.5 7 2.5 7h-17S6 15 6 9M10 20a2.2 2.2 0 0 0 4 0"/></svg><span data-i="bell">{ui["bell"]}</span></button>{buttons}</div></div>
 <h1 data-i="title">{ui["title"]}</h1>
 <form id="s"><input id="q" type="search" maxlength="80" autocomplete="off" value="{html.escape(typed, quote=True)}" placeholder="{ui["ph"]}" aria-label="{ui["ph"]}"><button id="go" data-i="go">{ui["go"]}</button></form>
 </div></header>
@@ -1001,6 +1188,7 @@ def render(items, errors, lang=None, search=None, typed="", movers=(), loading=F
 {err_block}
 <div class="sub"><span data-i="updated">{ui["updated"]}</span> <span{stamp(datetime.now(timezone.utc))} data-full>{updated}</span> &middot; {len(items)} <span data-i="count">{ui["count"]}</span> &middot; <span data-i="refresh">{ui["refresh"]}</span></div>
 </main>
+<div id="say" role="status" hidden></div>
 <script>
 let tab='all',timer,busy=false,pause=0;
 const SEARCH={'true' if search else 'false'},q=document.getElementById('q'),li=[...document.querySelectorAll('#list li')],rows=[...document.querySelectorAll('#list li,#mov .item')];
@@ -1153,7 +1341,7 @@ tabs.forEach(b=>b.onclick=()=>showTab(b.dataset.tab));
 document.querySelectorAll('.brand,.back').forEach(a=>a.addEventListener('click',()=>{{try{{sessionStorage.removeItem('mn_tab')}}catch(e){{}}}}));
 addEventListener('storage',e=>{{if(e.key==='mn_favs'){{loadFavs();favOn?drawFavs():paintDots()}}}});
 // language switch: the page holds both the translated and the original headlines
-const UI={ui_json},btns=[...document.querySelectorAll('.lang button')];
+const UI={ui_json},btns=[...document.querySelectorAll('.lang button[data-l]')];
 rows.forEach(e=>{{const a=e.querySelector('a'),o=e.querySelector('.orig');e._h=[a,o,o?o.textContent:a.textContent]}});
 function setLang(l){{
   const t=UI[l];
@@ -1198,6 +1386,48 @@ async function fill(){{
   }}catch(e){{pause=Date.now()+60000}}  // refused or offline: the original headline stays
   busy=false;
 }}
+// notifications about big news, while the site is open in some tab
+const bell=document.getElementById('bell'),sayBox=document.getElementById('say');
+let bellAt=0,sayTimer;try{{bellAt=+localStorage.getItem('mn_bell')||0}}catch(e){{}}
+if('serviceWorker' in navigator&&location.protocol!=='file:')navigator.serviceWorker.register('/sw.js').catch(()=>{{}});
+function say(text,url){{
+  const e=document.createElement(url?'a':'span');e.textContent=text;if(url){{e.href=url;e.target='_blank';e.rel='noopener'}}
+  sayBox.replaceChildren(e);sayBox.hidden=false;clearTimeout(sayTimer);sayTimer=setTimeout(()=>sayBox.hidden=true,url?30000:8000);
+}}
+sayBox.onclick=()=>{{sayBox.hidden=true}};
+async function ring(title,text,url,tag){{
+  if(!('Notification' in window)||Notification.permission!=='granted')return say(text,url);
+  const o={{body:text,tag,data:url,lang:cur}},reg=await navigator.serviceWorker?.getRegistration();
+  if(reg&&reg.active)return reg.showNotification(title,o);
+  try{{const n=new Notification(title,o);n.onclick=()=>{{open(url,'_blank','noopener');n.close()}}}}catch(e){{say(text,url)}}
+}}
+async function news(){{
+  if(!bellAt||location.protocol==='file:')return;
+  try{{
+    const list=await (await fetch('/alerts')).json(),seen=new Set(JSON.parse(localStorage.getItem('mn_seen')||'[]'));
+    // only what came out after the bell was pressed, and not news of many hours ago
+    const add=list.filter(x=>!seen.has(x.id)&&x.d>Math.max(bellAt-18e5,Date.now()-6*36e5)).slice(0,3).reverse();
+    list.forEach(x=>seen.add(x.id));localStorage.setItem('mn_seen',JSON.stringify([...seen].slice(-200)));
+    for(const x of add){{
+      let text=x.tr[cur]||x.e;
+      if(cur!=='en'&&!x.tr[cur])try{{const v=VIA[cur],t=v&&!x.tr[v]?await ask([x.e],'en',v):[x.tr[v]||x.e];text=(await ask(t,v||'en',cur))[0]}}catch(e){{}}
+      await ring(UI[cur].big+' \u00b7 '+x.s,text,x.u,x.id);
+    }}
+  }}catch(e){{}}
+}}
+function paintBell(){{bell.setAttribute('aria-pressed',!!bellAt)}}
+bell.onclick=async()=>{{
+  if(bellAt){{bellAt=0;say(UI[cur].belloff)}}
+  else{{
+    let ok='Notification' in window&&Notification.permission==='granted';
+    if(!ok&&'Notification' in window)ok=await Notification.requestPermission()==='granted';
+    bellAt=Date.now();say(ok?UI[cur].bellon:UI[cur].bellno);
+    if(ok)ring('manchmake',UI[cur].bellon,'/','on');
+  }}
+  try{{localStorage.setItem('mn_bell',bellAt)}}catch(e){{}}
+  paintBell();
+}};
+paintBell();setTimeout(news,3000);setInterval(news,60000);
 function later(){{clearTimeout(timer);timer=setTimeout(fill,150)}}
 addEventListener('scroll',later,{{passive:true}});addEventListener('resize',later);
 let cur=document.documentElement.lang;
@@ -1226,6 +1456,20 @@ if(location.protocol==='file:')btn.hidden=true;
 form.onsubmit=e=>{{e.preventDefault();const v=q.value.trim();if(v&&!btn.hidden)go(v,cur)}};
 addEventListener('pageshow',e=>{{if(e.persisted){{btn.disabled=false;btn.textContent=UI[cur].go;if(!SEARCH)q.value='';f()}}}});
 </script></body></html>"""
+
+
+# shows the notification when the page is in the background, and opens the news on a click
+WORKER = """self.addEventListener('install',()=>self.skipWaiting());
+self.addEventListener('activate',e=>e.waitUntil(clients.claim()));
+self.addEventListener('notificationclick',e=>{e.notification.close();
+if(/^https?:/.test(e.notification.data)||e.notification.data==='/')e.waitUntil(clients.openWindow(e.notification.data))});
+"""
+
+
+def alerts_json():
+    return json.dumps([{"id": a["id"], "e": a["item"]["title"], "u": a["item"]["link"], "s": ", ".join(a["sites"][:3]),
+                        "tr": {c: v for c, v in a["item"].get("tr", {}).items() if v},
+                        "d": int(a["item"]["date"].timestamp() * 1000)} for a in ALERTS[:12]], ensure_ascii=False)
 
 
 LATEST = {"items": []}   # headlines of the last update, also used by the search
@@ -1285,17 +1529,17 @@ class Handler(BaseHTTPRequestHandler):
     public = False   # True on the web site
     timeout = 30
 
-    def reply(self, page, status=200):
+    def reply(self, page, status=200, kind="text/html"):
         data = page.encode("utf-8")
         self.send_response(status)
-        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Type", f"{kind}; charset=utf-8")
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("Content-Security-Policy",
                          "default-src 'none'; style-src 'unsafe-inline' https://fonts.googleapis.com; "
-                         "font-src https://fonts.gstatic.com; connect-src https://translate.googleapis.com; script-src 'unsafe-inline'; "
+                         "font-src https://fonts.gstatic.com; worker-src 'self'; connect-src 'self' https://translate.googleapis.com; script-src 'unsafe-inline'; "
                          "base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
         self.end_headers()
         if self.command != "HEAD":
@@ -1319,6 +1563,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply("ok")
             if url.path == "/":
                 return self.reply(LATEST.get("page") or LOADING)
+            if url.path == "/alerts":
+                return self.reply(alerts_json(), kind="application/json")
+            if url.path == "/sw.js":
+                return self.reply(WORKER, kind="text/javascript")
             if url.path != "/search":
                 return self.send_error(404)
             args = parse_qs(url.query)
