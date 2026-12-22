@@ -163,7 +163,7 @@ RISE_WORDS = (r"\b(?:jump|surge|soar|climb|rall(?:y|ies)|rall|gain|rise|spike|po
 
 MAX_ITEMS = 420          # how many headlines to show
 MAX_FOUND = 40           # how many headlines a company search shows
-BATCH = 25               # headlines translated with one request
+BATCH = 50               # headlines translated with one request
 PORT = 8765              # local address of the page: http://127.0.0.1:8765/
 TIMEOUT = 15             # seconds per feed
 OUTPUT = Path(__file__).with_name("market_news.html")
@@ -174,6 +174,10 @@ CACHE_FILE = Path(__file__).with_name("translate_cache.json")
 PAGE_LANGS = ["ru", "hy", "en"]
 # The language the page opens in the first time; after that it remembers your choice.
 DEFAULT_LANG = "ru"
+# Armenian is translated from the Russian text: headline slang ("rallies", "tops") survives better.
+VIA = {"hy": "ru"}
+# Words that the translator takes literally, and what is sent instead.
+PLAIN_WORDS = {"curbs": "restrictions", "jumps on": "rises on", "jump on": "rise on"}
 # -----------------------------------------------------------------------
 
 
@@ -311,29 +315,41 @@ def translate_text(text, lang, source="en"):
     return "".join(part[0] for part in data[0] if part and part[0])
 
 
-def translate_batch(titles, lang):
+def plain(title):
+    for word, meaning in PLAIN_WORDS.items():
+        title = re.sub(rf"\b{word}\b", meaning, title, flags=re.I)
+    return title
+
+
+def translate_batch(titles, lang, source="en"):
     """Translates several headlines with one request, one per line."""
-    lines = translate_text("\n".join(" ".join(t.split()) for t in titles), lang).split("\n")
+    lines = translate_text("\n".join(" ".join(t.split()) for t in titles), lang, source).split("\n")
     if len(lines) == len(titles):
         return [line.strip() for line in lines]
     if len(titles) == 1:
         return [" ".join(lines)]
     half = len(titles) // 2  # the lines got mixed up: try smaller groups
-    return translate_batch(titles[:half], lang) + translate_batch(titles[half:], lang)
+    return translate_batch(titles[:half], lang, source) + translate_batch(titles[half:], lang, source)
 
 
 def translate_items(items, lang):
     """Fills it['tr'][lang]; already-translated headlines come from a local cache."""
-    cache = load_cache()
-    todo = list(dict.fromkeys(
-        it["title"] for it in items if f"{lang}|{it['title']}" not in cache))
+    through = VIA.get(lang)
+    if through and any(through not in it.get("tr", {}) for it in items):
+        translate_items(items, through)
+    cache, mark = load_cache(), f"{lang}<{through}" if through else lang
+    todo = list(dict.fromkeys(it["title"] for it in items if f"{mark}|{it['title']}" not in cache))
 
     new, problem = {}, ""
-    for start in range(0, len(todo), BATCH):
-        group = todo[start:start + BATCH]
+    ready = [x for x in todo if not through or cache.get(f"{through}|{x}")]
+    for start in range(0, len(ready), BATCH):
+        group = ready[start:start + BATCH]
+        texts = [cache[f"{through}|{x}"] if through else plain(x) for x in group]
         try:
-            new.update((f"{lang}|{title}", tr)
-                       for title, tr in zip(group, translate_batch(group, lang)) if tr)
+            if start:
+                time.sleep(2)  # a burst of requests gets refused
+            new.update((f"{mark}|{title}", tr)
+                       for title, tr in zip(group, translate_batch(texts, lang, through or "en")) if tr)
         except Exception as exc:  # do not insist; the next update tries again
             problem = f" ({type(exc).__name__}: {exc})"
             break
@@ -347,7 +363,7 @@ def translate_items(items, lang):
         except OSError:
             pass
     for it in items:
-        it.setdefault("tr", {})[lang] = cache.get(f"{lang}|{it['title']}")
+        it.setdefault("tr", {})[lang] = cache.get(f"{mark}|{it['title']}")
     if failed:
         print(f"   ! {failed} headlines could not be translated to {lang} (shown in English){problem}")
 
@@ -759,13 +775,17 @@ html{-webkit-text-size-adjust:100%}
 body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Manrope,'Noto Sans Armenian',system-ui,sans-serif;overflow-wrap:break-word}
 a{color:inherit;text-decoration:none}button,input{font:inherit;color:inherit;background:none;border:0}button{cursor:pointer}
 :focus-visible{outline:2px solid var(--hot);outline-offset:2px;border-radius:4px}
-.in{max-width:720px;margin:0 auto;padding-left:max(20px,env(safe-area-inset-left));padding-right:max(20px,env(safe-area-inset-right))}
-.top{display:flex;justify-content:space-between;align-items:center;gap:12px;padding-top:20px}
+.in{max-width:1720px;margin:0 auto;padding-left:max(clamp(14px,4vw,64px),env(safe-area-inset-left));padding-right:max(clamp(14px,4vw,64px),env(safe-area-inset-right))}
+form,.intro{max-width:760px}
+/* as many columns as the window has room for */
+#list,#fav,#mov{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,420px),1fr));column-gap:clamp(28px,3vw,56px)}
+.day,.intro,.nofav{grid-column:1/-1}
+.top{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:12px;padding-top:20px}
 .brand::before{content:'';display:inline-block;width:13px;height:13px;margin-right:8px;background:var(--green);border-radius:0 60% 50% 60%}
 .brand{font-weight:700;font-size:18px;letter-spacing:-.02em}
 .lang{display:flex;gap:14px;font-size:14px;color:var(--mut)}
 .lang button{padding:0;min-height:44px}.lang button[aria-pressed=true]{color:var(--ink);font-weight:600;text-decoration:underline;text-decoration-color:var(--green);text-decoration-thickness:3px;text-underline-offset:6px}
-h1{font-size:26px;line-height:1.25;letter-spacing:-.02em;font-weight:600;margin:36px 0 16px}
+h1{font-size:clamp(22px,1.2vw + 18px,34px);line-height:1.25;letter-spacing:-.02em;font-weight:600;margin:36px 0 16px}
 .found h1{display:none}.found form{margin-top:24px}
 form{display:flex;align-items:center;border:1px solid #c3d2c3;border-radius:12px;padding:4px}
 form:focus-within{border-color:var(--hot)}
@@ -794,14 +814,14 @@ form:focus-within{border-color:var(--hot)}
 #landlist{position:absolute;z-index:5;top:calc(100% + 6px);right:0;min-width:max(100%,190px);padding:6px;background:var(--bg);border:1px solid #c3d2c3;border-radius:12px;box-shadow:0 10px 28px rgba(20,50,30,.14)}
 #landlist .f{width:100%;min-height:44px}
 @media(min-width:561px){#landlist{right:auto;left:0}}
-#fav .t,#mov .t{white-space:pre-line}#fav .item:first-child{border-top:2px solid var(--green)}#fav{padding-top:18px}
+#fav .t,#mov .t{white-space:pre-line}#fav{margin-top:18px;border-top:2px solid var(--green)}
 .meta{display:flex;flex-wrap:wrap;gap:4px 10px;align-items:center;margin-top:4px;font-size:13px;color:var(--mut)}
 .tk,.mc{color:var(--hot);background:var(--pale);border-radius:6px;padding:1px 8px;font-weight:600}
 .intro{color:var(--mut);font-size:14px;margin:20px 0 0}
-.mv{padding:26px 0 6px;border-bottom:2px solid var(--green)}.mv .item:last-child{border:0}
+.mv{display:flex;flex-direction:column;padding:26px 0 6px;border-bottom:2px solid var(--green)}.mv .item:last-child{border:0}
 .mh{display:flex;justify-content:space-between;gap:16px;align-items:baseline}.mh b{font-size:19px;letter-spacing:-.01em;margin-right:8px}.mh .nm{color:var(--mut);font-size:14px}
 .up{font-size:19px;font-weight:700;color:var(--hot);white-space:nowrap;text-align:right}.up small{display:block;font-size:13px;font-weight:500;color:var(--mut)}
-.ch{position:relative;height:190px;margin:8px 0 4px;touch-action:pan-y}.ch svg{display:block;width:100%;height:100%;overflow:visible}
+.ch{position:relative;height:clamp(170px,24vh,240px);margin:8px 0 4px;touch-action:pan-y}.ch svg{display:block;width:100%;height:100%;overflow:visible}
 .ch text{font-size:12px;fill:var(--mut);font-variant-numeric:tabular-nums}.ch .n{font-weight:700;fill:var(--hot);text-anchor:middle}.ch .n.on{fill:var(--ink)}
 .tip{position:absolute;top:0;z-index:2;pointer-events:none;max-width:240px;padding:6px 10px;font-size:13px;line-height:1.4;background:var(--bg);border:1px solid #c3d2c3;border-radius:9px;box-shadow:0 6px 18px rgba(20,50,30,.12)}.tip b{display:block}
 .no{display:inline-grid;place-items:center;width:20px;height:20px;border-radius:50%;border:1.5px solid var(--hot);color:var(--hot);font-size:12px;font-weight:700}.no.on{background:var(--green);border-color:var(--green);color:var(--ink)}
@@ -809,14 +829,14 @@ form:focus-within{border-color:var(--hot)}
 #none,.nofav{padding:36px 0;color:var(--mut)}
 .err{padding-top:20px;color:var(--mut);font-size:13px}.err summary{cursor:pointer}
 .sub{padding:28px 0 40px;color:var(--mut);font-size:13px}
-@media(max-width:560px){.tabs{gap:4px 2px;margin-left:-9px}.tabs .f{padding:0 9px;font-size:14px}.item{grid-template-columns:34px 46px minmax(0,1fr)}h1{margin-top:24px;font-size:24px}}
+@media(max-width:560px){.tabs{gap:4px 2px;margin-left:-9px}.tabs .f{padding:0 9px;font-size:14px}.item{grid-template-columns:34px 46px minmax(0,1fr)}h1{margin-top:24px}}
 """
 
 
 # Page texts. The page has a switch between the translation language and English.
 UI = {
     "en": {"name": "English", "title": "Market News", "all": "All", "crypto": "Crypto", "mov": "Screener", "movintro": "Stocks and crypto that rose more than 3% in a day and had news. The line turns green at the most likely news.",
-           "nomov": "No such news right now.", "since": "since the news", "close": "previous close", "ago": "24 hours ago", "h24": "24 h", "lands": "Countries", "us": "USA", "cn": "China", "kr": "Korea",
+           "loadmov": "Loading the prices, this takes about a minute...", "nomov": "No such news right now.", "since": "since the news", "close": "previous close", "ago": "24 hours ago", "h24": "24 h", "lands": "Countries", "us": "USA", "cn": "China", "kr": "Korea",
            "eu": "Europe", "updated": "Updated",
            "count": "headlines", "refresh": "page refreshes every 5 min",
            "ph": "Company or number (e.g. Xunce, 3317, NVDA)", "badge": "Fed & macro", "failed": "Feeds that failed",
@@ -825,7 +845,7 @@ UI = {
            "others": "Other matches:", "none": "No news found.",
            "hint": "Not in the current list. Press Search to look for this company's news."},
     "ru": {"name": "Русский", "title": "Новости рынков", "all": "Все", "crypto": "Крипто", "mov": "Скринер", "movintro": "Акции и криптовалюты, которые выросли за день больше чем на 3% и по которым вышли новости. Линия становится зелёной с самой вероятной новости.",
-           "nomov": "Сейчас таких новостей нет.", "since": "после новости", "close": "прошлое закрытие", "ago": "24 часа назад", "h24": "24 ч", "lands": "Страны", "us": "США", "cn": "Китай", "kr": "Корея",
+           "loadmov": "Цены загружаются, это займёт около минуты...", "nomov": "Сейчас таких новостей нет.", "since": "после новости", "close": "прошлое закрытие", "ago": "24 часа назад", "h24": "24 ч", "lands": "Страны", "us": "США", "cn": "Китай", "kr": "Корея",
            "eu": "Европа", "updated": "Обновлено",
            "count": "новостей", "refresh": "страница обновляется каждые 5 мин",
            "ph": "Компания или номер (например: Xunce, 3317, NVDA)", "badge": "ФРС и макро", "failed": "Не загрузились источники",
@@ -834,7 +854,7 @@ UI = {
            "others": "Другие совпадения:", "none": "Новостей не найдено.",
            "hint": "В текущем списке нет. Нажмите «Найти», чтобы найти новости этой компании."},
     "hy": {"name": "Հայերեն", "title": "Շուկայի նորություններ", "all": "Բոլորը", "crypto": "Կրիպտո", "mov": "Սքրիներ", "movintro": "Բաժնետոմսեր և կրիպտո, որոնք մեկ օրում աճել են 3%-ից ավելի և նորություն ունեն։ Գիծը կանաչում է ամենահավանական նորության պահից։",
-           "nomov": "Հիմա այդպիսի նորություն չկա։", "since": "նորությունից հետո", "close": "նախորդ փակումը", "ago": "24 ժամ առաջ", "h24": "24 ժամ", "lands": "Երկրներ", "us": "ԱՄՆ", "cn": "Չինաստան",
+           "loadmov": "Գները բեռնվում են, մոտ մեկ րոպե սպասիր...", "nomov": "Հիմա այդպիսի նորություն չկա։", "since": "նորությունից հետո", "close": "նախորդ փակումը", "ago": "24 ժամ առաջ", "h24": "24 ժամ", "lands": "Երկրներ", "us": "ԱՄՆ", "cn": "Չինաստան",
            "kr": "Կորեա", "eu": "Եվրոպա", "updated": "Թարմացվել է",
            "count": "նորություն", "refresh": "էջը թարմանում է 5 րոպեն մեկ",
            "ph": "Ընկերություն կամ համար (օր.՝ Xunce, 3317, NVDA)", "badge": "Fed և մակրո", "failed": "Չբեռնված աղբյուրներ",
@@ -923,7 +943,7 @@ def mover_card(m, lang, ui):
             f'<ul class="news">{rows}</ul></article>')
 
 
-def render(items, errors, lang=None, search=None, typed="", movers=()):
+def render(items, errors, lang=None, search=None, typed="", movers=(), loading=False):
     """The news page, or with `search` (company info) the page of one company."""
     lang = lang or "en"
     # a language without its own page texts gets the English ones
@@ -938,6 +958,7 @@ def render(items, errors, lang=None, search=None, typed="", movers=()):
         places = "" if search else "".join(
             f'<span data-i="{c}">{ui[c]}</span>' for c in ("us", "cn", "kr", "eu", "crypto") if c in it.get("r", ()))
         rows.append(news_row(it, lang, ui, places))
+    no_cards = "loadmov" if loading else "nomov"
     cards = "".join(mover_card(m, lang, ui) for m in movers)
     err = "".join(f"<li>{html.escape(s)}: {html.escape(e)}</li>" for s, e in errors)
     err_block = f'<details class="err"><summary><span data-i="failed">{ui["failed"]}</span> ({len(errors)})</summary><ul>{err}</ul></details>' if errors else ""
@@ -947,7 +968,7 @@ def render(items, errors, lang=None, search=None, typed="", movers=()):
     return f"""<!doctype html>
 <html lang="{html.escape(lang, quote=True)}"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="refresh" content="300">
+<meta http-equiv="refresh" content="{20 if loading else 300}">
 <title>{ui["title"]}</title>
 {FONTS}<style>{STYLE}</style></head><body{' class="found"' if search else ""}>
 <header><div class="in">
@@ -976,12 +997,12 @@ def render(items, errors, lang=None, search=None, typed="", movers=()):
 <div id="none" data-i="{empty}" hidden>{ui[empty]}</div>
 </div>
 <ul class="news" id="fav" hidden></ul>
-<section id="mov" hidden><p class="intro" data-i="movintro">{ui["movintro"]}</p>{cards or f'<div class="nofav" data-i="nomov">{ui["nomov"]}</div>'}</section>
+<section id="mov" hidden><p class="intro" data-i="movintro">{ui["movintro"]}</p>{cards or f'<div class="nofav" data-i="{no_cards}">{ui[no_cards]}</div>'}</section>
 {err_block}
 <div class="sub"><span data-i="updated">{ui["updated"]}</span> <span{stamp(datetime.now(timezone.utc))} data-full>{updated}</span> &middot; {len(items)} <span data-i="count">{ui["count"]}</span> &middot; <span data-i="refresh">{ui["refresh"]}</span></div>
 </main>
 <script>
-let tab='all';
+let tab='all',timer,busy=false,pause=0;
 const SEARCH={'true' if search else 'false'},q=document.getElementById('q'),li=[...document.querySelectorAll('#list li')],rows=[...document.querySelectorAll('#list li,#mov .item')];
 // a heading before the first headline of each day, in the visitor's own time zone
 const days=[];
@@ -1118,13 +1139,14 @@ function showTab(k){{
   const land=landList.querySelector('[data-tab="'+k+'"]'),name=lands.firstElementChild;  // the button shows the chosen country
   lands.setAttribute('aria-pressed',!!land);name.dataset.i=land?k:'lands';name.textContent=UI[document.documentElement.lang][name.dataset.i];
   favOn?drawFavs():k==='mov'?drawCharts():f();
+  later();
 }}
 loadFavs();
 rows.forEach(e=>{{
   const a=e.querySelector('a'),o=e.querySelector('.orig'),x={{u:a.href,e:o?o.textContent:a.textContent,t:{{}},s:e.querySelector('.s').textContent,d:+e.querySelector('.t').dataset.ts||0}};
   for(const n of a.getAttributeNames())if(n.startsWith('data-t-'))x.t[n.slice(7)]=a.getAttribute(n);
   if(favs[x.u])favs[x.u].t={{...favs[x.u].t,...x.t}};  // a translation that arrived later
-  e.prepend(dot(x));
+  e._x=x;e.prepend(dot(x));
 }});
 if(rows.some(e=>favs[e.querySelector('a').href]))saveFavs();
 tabs.forEach(b=>b.onclick=()=>showTab(b.dataset.tab));
@@ -1139,9 +1161,47 @@ function setLang(l){{
   document.querySelectorAll('[data-i]').forEach(e=>{{e.textContent=t[e.dataset.i]}});
   rows.forEach(e=>{{const [a,o,en]=e._h,tr=a.getAttribute('data-t-'+l);a.textContent=tr||en;a.title=tr?en:'';if(o)o.hidden=!tr}});
   q.setAttribute('aria-label',t.ph);nameDays(l);favOn?drawFavs():paintDots();
-  btns.forEach(b=>b.setAttribute('aria-pressed',b.dataset.l===l));
+  btns.forEach(b=>b.setAttribute('aria-pressed',b.dataset.l===l));later();
 }}
+// headlines the server could not translate are translated here, only those near the screen
+const VIA={json.dumps(VIA)},PLAIN={json.dumps(PLAIN_WORDS)};
+let known={{}};try{{known=JSON.parse(localStorage.getItem('mn_tr'))||{{}}}}catch(e){{}}
+function put(e,l,text){{const a=e._h[0];a.setAttribute('data-t-'+l,text);e._x.t[l]=text;if(l===cur){{a.textContent=text;a.title=e._h[2]}}}}
+async function ask(list,from,to){{
+  const r=await fetch('https://translate.googleapis.com/translate_a/single?client=gtx&sl='+from+'&tl='+to+'&dt=t',{{method:'POST',credentials:'omit',body:new URLSearchParams({{q:list.join('\\n')}})}});
+  if(!r.ok)throw r.status;
+  const out=(await r.json())[0].map(x=>x[0]||'').join('').split('\\n').map(x=>x.trim());
+  if(out.length===list.length)return out;
+  if(list.length===1)return [out.join(' ')];
+  const h=list.length>>1;return [...await ask(list.slice(0,h),from,to),...await ask(list.slice(h),from,to)];
+}}
+async function fill(){{
+  if(busy||Date.now()<pause)return;
+  busy=true;
+  try{{
+    while(cur!=='en'){{
+      const l=cur,part=rows.filter(e=>{{
+        if(!e.offsetParent||e._h[0].hasAttribute('data-t-'+l))return false;
+        const b=e.getBoundingClientRect();return b.bottom>-innerHeight&&b.top<innerHeight*2.5;
+      }}).slice(0,25);
+      if(!part.length)break;
+      let text=part.map(e=>Object.entries(PLAIN).reduce((s,[k,v])=>s.replace(new RegExp('\\\\b'+k+'\\\\b','gi'),v),e._h[2])),from='en';
+      if(VIA[l]){{
+        const ready=part.map(e=>e._h[0].getAttribute('data-t-'+VIA[l]));
+        text=ready.every(Boolean)?ready:await ask(text,'en',VIA[l]);from=VIA[l];
+        if(!ready.every(Boolean))part.forEach((e,i)=>{{put(e,from,text[i]);known[from+'|'+e._h[2]]=text[i]}});
+      }}
+      const out=await ask(text,from,l);
+      part.forEach((e,i)=>{{put(e,l,out[i]||e._h[2]);known[l+'|'+e._h[2]]=out[i]||e._h[2]}});
+      try{{known=Object.fromEntries(Object.entries(known).slice(-1500));localStorage.setItem('mn_tr',JSON.stringify(known))}}catch(e){{}}
+    }}
+  }}catch(e){{pause=Date.now()+60000}}  // refused or offline: the original headline stays
+  busy=false;
+}}
+function later(){{clearTimeout(timer);timer=setTimeout(fill,150)}}
+addEventListener('scroll',later,{{passive:true}});addEventListener('resize',later);
 let cur=document.documentElement.lang;
+rows.forEach(e=>{{for(const l of Object.keys(UI)){{const k=known[l+'|'+e._h[2]];if(k&&!e._h[0].hasAttribute('data-t-'+l))put(e,l,k)}}}});
 try{{const s=localStorage.getItem('mn_lang');if(!SEARCH&&s&&UI[s])cur=s}}catch(e){{}}
 setLang(cur);
 let start='all';
@@ -1235,7 +1295,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("Content-Security-Policy",
                          "default-src 'none'; style-src 'unsafe-inline' https://fonts.googleapis.com; "
-                         "font-src https://fonts.gstatic.com; script-src 'unsafe-inline'; "
+                         "font-src https://fonts.gstatic.com; connect-src https://translate.googleapis.com; script-src 'unsafe-inline'; "
                          "base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
         self.end_headers()
         if self.command != "HEAD":
@@ -1308,6 +1368,27 @@ def start_server(lang):
     return None
 
 
+def copy_translations(address):
+    """After an upload the previous copy of the site still answers: take its translations over."""
+    try:
+        with urlopen(Request(address, headers={"User-Agent": "Mozilla/5.0"}), timeout=10) as resp:
+            page = resp.read().decode("utf-8")
+    except Exception:
+        return 0
+    if "const VIA=" not in page:  # made by a version with other translations
+        return 0
+    found = {}
+    for attrs, title in re.findall(r'rel="noopener"((?: data-t-\w+="[^"]*")+)>[^<]*</a>'
+                                   r'<div class="orig"[^>]*>([^<]*)</div>', page):
+        for code, text in re.findall(r'data-t-(\w+)="([^"]*)"', attrs):
+            mark = f"{code}<{VIA[code]}" if code in VIA else code
+            found[f"{mark}|{html.unescape(title)}"] = html.unescape(text)
+    if found:
+        with CACHE_LOCK:
+            CACHE_FILE.write_text(json.dumps({**found, **load_cache()}, ensure_ascii=False), encoding="utf-8")
+    return len(found)
+
+
 def run_site(lang):
     """Public web site: opens at once, then keeps the news up to date."""
     Handler.lang, Handler.public = lang or "en", True
@@ -1315,6 +1396,8 @@ def run_site(lang):
     server = Server(("0.0.0.0", port), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     print(f"Site is running on port {port}", flush=True)
+    if os.environ.get("RENDER_EXTERNAL_URL"):  # set by the hosting
+        print(f"{copy_translations(os.environ['RENDER_EXTERNAL_URL'])} translations taken over", flush=True)
     while True:
         try:
             build(lang)
@@ -1326,8 +1409,9 @@ def run_site(lang):
 def build(lang=None):
     items, errors = collect()
     LATEST["items"] = items
-    if not LATEST.get("page"):  # first run: show the headlines before they are translated
-        LATEST["page"] = render(items, errors, lang)
+    first = not LATEST.get("page")
+    if first:  # show the headlines before the prices and translations are ready
+        LATEST["page"] = render(items, errors, lang, loading=True)
     try:
         movers, problem = find_movers(items)
     except Exception as exc:  # the news must appear even if the screener fails
@@ -1337,10 +1421,13 @@ def build(lang=None):
     if movers is not None:    # otherwise keep the previous ones
         LATEST["movers"] = movers
     movers = LATEST.get("movers", [])
+    waiting = "movers" not in LATEST  # no prices yet since the start: do not say "nothing found"
+    if first:
+        LATEST["page"] = render(items, errors, lang, movers=movers, loading=waiting)
     for code in page_langs(lang):
         if code != "en":
-            translate_items(items + [it for m in movers for it in m["news"]], code)
-    LATEST["page"] = render(items, errors, lang, movers=movers)
+            translate_items([it for m in movers for it in m["news"]] + items, code)
+    LATEST["page"] = render(items, errors, lang, movers=movers, loading=waiting)
     OUTPUT.write_text(LATEST["page"], encoding="utf-8")
     print(f"{datetime.now():%H:%M:%S}  {len(items)} headlines, {len(movers)} rising stocks -> {OUTPUT}")
     for source, error in errors:
