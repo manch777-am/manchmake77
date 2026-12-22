@@ -425,30 +425,78 @@ def search_company(typed, known=()):
     return {**best, "others": found[1:6]}, newest(items, MAX_FOUND), errors
 
 
+# ------------------------------------------------------- look of the page
+FONTS = ('<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>'
+         '<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Manrope:wght@400..800'
+         '&amp;family=Noto+Sans+Armenian:wght@400..800&amp;display=swap">')
+STYLE = """:root{color-scheme:light;--bg:#fff;--ink:#14231a;--mut:#647068;--line:#e4eae4;--hot:#2b6a3f;--green:#85bb65;--pale:#e8f3e1}
+::selection{background:var(--green)}
+*{box-sizing:border-box;min-width:0}[hidden]{display:none!important}
+html{-webkit-text-size-adjust:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Manrope,'Noto Sans Armenian',system-ui,sans-serif;overflow-wrap:break-word}
+a{color:inherit;text-decoration:none}button,input{font:inherit;color:inherit;background:none;border:0}button{cursor:pointer}
+:focus-visible{outline:2px solid var(--hot);outline-offset:2px;border-radius:4px}
+.in{max-width:720px;margin:0 auto;padding-left:max(20px,env(safe-area-inset-left));padding-right:max(20px,env(safe-area-inset-right))}
+.top{display:flex;justify-content:space-between;align-items:center;gap:12px;padding-top:20px}
+.brand::before{content:'';display:inline-block;width:13px;height:13px;margin-right:8px;background:var(--green);border-radius:0 60% 50% 60%}
+.brand{font-weight:700;font-size:18px;letter-spacing:-.02em}
+.lang{display:flex;gap:14px;font-size:14px;color:var(--mut)}
+.lang button{padding:0;min-height:44px}.lang button[aria-pressed=true]{color:var(--ink);font-weight:600;text-decoration:underline;text-decoration-color:var(--green);text-decoration-thickness:3px;text-underline-offset:6px}
+h1{font-size:26px;line-height:1.25;letter-spacing:-.02em;font-weight:600;margin:36px 0 16px}
+.found h1{display:none}.found form{margin-top:24px}
+form{display:flex;align-items:center;border:1px solid #c3d2c3;border-radius:12px;padding:4px}
+form:focus-within{border-color:var(--hot)}
+#q{flex:1;padding:0 16px;min-height:48px;outline:0}
+#q::placeholder{color:var(--mut);opacity:1}
+#go{padding:0 20px;min-height:46px;font-weight:600;background:var(--green);border-radius:9px}#go:hover{background:#74ab54}#go:disabled{background:var(--pale)}
+.bar{display:flex;gap:4px 6px;flex-wrap:wrap;padding-top:12px;margin-left:-12px;font-size:14px}
+.bar label{position:relative}.bar input{position:absolute;opacity:0;inset:0;width:100%;height:100%;margin:0;cursor:pointer}
+.f{display:flex;align-items:center;min-height:40px;padding:0 12px;border-radius:9px;color:var(--mut)}label:hover .f{color:var(--ink)}
+input:checked+.f{color:var(--ink);font-weight:600;background:var(--green)}
+input:focus-visible+.f{outline:2px solid var(--hot);border-radius:4px}
+.back{display:inline-flex;align-items:center;gap:6px;min-height:44px;margin-top:10px;color:var(--mut);font-size:14px}.back:hover{color:var(--ink)}
+.co{padding:4px 0 8px}.co b{display:block;font-size:24px;line-height:1.25;letter-spacing:-.02em;font-weight:600}
+.co span,.oth{color:var(--mut);font-size:14px}
+.oth{display:flex;gap:2px 16px;flex-wrap:wrap}.chip{color:var(--ink);padding:5px 0;text-decoration:underline;text-decoration-color:var(--line);text-underline-offset:4px}.chip:hover{text-decoration-color:var(--ink)}
+.news{list-style:none;margin:0;padding:0}
+.day{font-size:15px;font-weight:700;color:var(--hot);padding:28px 0 10px;border-bottom:2px solid var(--green)}
+.item{display:grid;grid-template-columns:60px minmax(0,1fr);padding:14px 0;border-bottom:1px solid var(--line)}
+.t{color:var(--mut);font-size:13px;line-height:24px;font-variant-numeric:tabular-nums}
+.item a{line-height:24px;font-weight:500;display:block}.item a:hover{color:var(--hot);text-decoration:underline;text-decoration-color:var(--green);text-decoration-thickness:2px;text-underline-offset:3px}.item a:visited{color:var(--mut)}
+.orig{display:none}
+.meta{display:flex;flex-wrap:wrap;gap:4px 10px;align-items:center;margin-top:4px;font-size:13px;color:var(--mut)}
+.tk,.mc{color:var(--hot);background:var(--pale);border-radius:6px;padding:1px 8px;font-weight:600}
+#none{padding:36px 0;color:var(--mut)}
+.err{padding-top:20px;color:var(--mut);font-size:13px}.err summary{cursor:pointer}
+.sub{padding:28px 0 40px;color:var(--mut);font-size:13px}
+@media(max-width:560px){.item{grid-template-columns:50px minmax(0,1fr)}h1{margin-top:24px;font-size:24px}}
+"""
+
+
 # Page texts. The page has a switch between the translation language and English.
 UI = {
     "en": {"name": "English", "title": "US Market News", "updated": "Updated",
            "count": "headlines", "refresh": "page refreshes every 5 min",
-           "ph": "Company or number (e.g. Xunce, 3317, NVDA)", "watch": "watchlist only",
-           "macro": "Fed & macro only", "minor": "hide minor news",
+           "ph": "Company or number (e.g. Xunce, 3317, NVDA)", "watch": "My companies",
+           "macro": "Fed & macro", "minor": "Hide minor news",
            "badge": "Fed & macro", "failed": "Feeds that failed",
-           "go": "Search", "wait": "Searching...", "back": "All news",
+           "go": "Search", "wait": "Searching...", "back": "All news", "today": "Today", "yday": "Yesterday",
            "others": "Other matches:", "none": "No news found.",
            "hint": "Not in the current list. Press Search to look for this company's news."},
     "ru": {"name": "Русский", "title": "Новости рынка США", "updated": "Обновлено",
            "count": "новостей", "refresh": "страница обновляется каждые 5 мин",
-           "ph": "Компания или номер (например: Xunce, 3317, NVDA)", "watch": "только мои компании",
-           "macro": "только ФРС и макро", "minor": "скрыть мелкие новости",
+           "ph": "Компания или номер (например: Xunce, 3317, NVDA)", "watch": "Мои компании",
+           "macro": "ФРС и макро", "minor": "Без мелких новостей",
            "badge": "ФРС и макро", "failed": "Не загрузились источники",
-           "go": "Найти", "wait": "Ищу...", "back": "Все новости",
+           "go": "Найти", "wait": "Ищу...", "back": "Все новости", "today": "Сегодня", "yday": "Вчера",
            "others": "Другие совпадения:", "none": "Новостей не найдено.",
            "hint": "В текущем списке нет. Нажмите «Найти», чтобы найти новости этой компании."},
     "hy": {"name": "Հայերեն", "title": "ԱՄՆ շուկայի նորություններ", "updated": "Թարմացվել է",
            "count": "նորություն", "refresh": "էջը թարմանում է 5 րոպեն մեկ",
-           "ph": "Ընկերություն կամ համար (օր.՝ Xunce, 3317, NVDA)", "watch": "միայն իմ ընկերությունները",
-           "macro": "միայն Fed և մակրո", "minor": "թաքցնել մանր նորությունները",
+           "ph": "Ընկերություն կամ համար (օր.՝ Xunce, 3317, NVDA)", "watch": "Իմ ընկերությունները",
+           "macro": "Fed և մակրո", "minor": "Առանց մանր նորությունների",
            "badge": "Fed և մակրո", "failed": "Չբեռնված աղբյուրներ",
-           "go": "Գտնել", "wait": "Փնտրում եմ...", "back": "Բոլոր նորությունները",
+           "go": "Գտնել", "wait": "Փնտրում եմ...", "back": "Բոլոր նորությունները", "today": "Այսօր", "yday": "Երեկ",
            "others": "Այլ համընկնումներ՝", "none": "Նորություն չգտնվեց։",
            "hint": "Այս ցուցակում չկա։ Սեղմիր «Գտնել»՝ այդ ընկերության նորությունները փնտրելու համար։"},
 }
@@ -496,12 +544,8 @@ def render(items, errors, lang=None, search=None, typed=""):
         for c, v in texts.items()) if len(texts) > 1 else ""
     ui_json = json.dumps(texts, ensure_ascii=False).replace("<", "\\u003c")
     rows = []
-    n_watch = n_macro = n_minor = 0
     for it in items:
         hits, macro, minor = classify(it["title"])
-        n_watch += bool(hits)
-        n_macro += macro
-        n_minor += minor
         when = show_date(it["date"])
         badges = "".join(f'<span class="tk">{html.escape(t)}</span>' for t in hits)
         if macro:
@@ -513,11 +557,11 @@ def render(items, errors, lang=None, search=None, typed=""):
         hidden = " hidden" if shown == it["title"] else ""
         orig = f'<div class="orig"{hidden}>{html.escape(it["title"])}</div>' if trs else ""
         rows.append(
-            f'<li data-w="{int(bool(hits))}" data-m="{int(macro)}" data-n="{int(minor)}">'
-            f'<span class="t"{stamp(it["date"])}>{when}</span>'
-            f'<span class="s">{html.escape(it["source"])}</span>'
+            f'<li class="item" data-w="{int(bool(hits))}" data-m="{int(macro)}" data-n="{int(minor)}">'
+            f'<span class="t"{stamp(it["date"])}>{when}</span><div>'
             f'<a href="{html.escape(it["link"], quote=True)}" target="_blank" rel="noopener"{attrs}>'
-            f'{html.escape(shown)}</a>{badges}{orig}</li>'
+            f'{html.escape(shown)}</a>{orig}'
+            f'<div class="meta"><span class="s">{html.escape(it["source"])}</span>{badges}</div></div></li>'
         )
     err = "".join(f"<li>{html.escape(s)}: {html.escape(e)}</li>" for s, e in errors)
     err_block = f'<details class="err"><summary><span data-i="failed">{ui["failed"]}</span> ({len(errors)})</summary><ul>{err}</ul></details>' if errors else ""
@@ -529,50 +573,45 @@ def render(items, errors, lang=None, search=None, typed=""):
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="refresh" content="300">
 <title>{ui["title"]}</title>
-<style>
-:root{{--bg:#fff;--fg:#1a1a1a;--mut:#6b7280;--line:#e5e7eb;--acc:#0b6bcb;--tk:#fde68a;--tkfg:#78350f;--mc:#ddd6fe;--mcfg:#4c1d95}}
-@media(prefers-color-scheme:dark){{:root{{--bg:#111418;--fg:#e8e8e8;--mut:#9aa3af;--line:#2a2f36;--acc:#6cb2ff;--tk:#5b4a12;--tkfg:#fde68a;--mc:#3b2a6b;--mcfg:#ddd6fe}}}}
-body{{margin:0;background:var(--bg);color:var(--fg);font:15px/1.4 system-ui,sans-serif}}
-main{{max-width:900px;margin:0 auto;padding:16px}}
-h1{{font-size:20px;margin:0 0 4px}} .sub{{color:var(--mut);margin-bottom:12px}}
-.bar{{display:flex;gap:12px;align-items:center;margin-bottom:12px;flex-wrap:wrap}}
-input[type=search]{{flex:1;min-width:180px;padding:8px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--fg)}}
-ul.news{{list-style:none;margin:0;padding:0}}
-ul.news li{{padding:8px 0;border-bottom:1px solid var(--line)}}
-.t{{color:var(--mut);font-size:12px;margin-right:8px;white-space:nowrap}}
-.s{{font-size:11px;border:1px solid var(--line);border-radius:4px;padding:1px 5px;margin-right:8px;color:var(--mut)}}
-a{{color:var(--acc);text-decoration:none}} a:hover{{text-decoration:underline}}
-.mc{{background:var(--mc);color:var(--mcfg)}} .tk{{background:var(--tk);color:var(--tkfg)}}
-.tk,.mc{{white-space:nowrap;font-size:11px;font-weight:600;border-radius:4px;padding:1px 6px;margin-left:6px}}
-.top{{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}}
-.lang{{display:flex;gap:6px}}
-.lang button{{font:inherit;font-size:13px;padding:4px 10px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--fg);cursor:pointer}}
-.lang button[aria-pressed=true]{{background:var(--acc);border-color:var(--acc);color:var(--bg);font-weight:600}}
-.bar form{{flex:1;display:flex;gap:6px;min-width:260px}}
-.bar form button{{font:inherit;padding:8px 14px;border:0;border-radius:6px;background:var(--acc);color:var(--bg);font-weight:600;cursor:pointer}}
-.bar form button:disabled{{opacity:.6}}
-.co{{font-size:18px;margin:8px 0 4px}} .co span,.oth,#none{{color:var(--mut);font-size:13px}}
-.oth{{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-bottom:8px}}
-.chip{{border:1px solid var(--line);border-radius:12px;padding:1px 8px;font-size:12px}}
-#none{{padding:16px 0}} [hidden]{{display:none!important}}
-.orig{{color:var(--mut);font-size:12px;margin-top:2px}}
-.err{{margin-top:16px;color:var(--mut);font-size:13px}}
-</style></head><body><main>
-<div class="top"><h1 data-i="title">{ui["title"]}</h1><div class="lang">{buttons}</div></div>
-<div class="sub"><span data-i="updated">{ui["updated"]}</span> <span{stamp(datetime.now(timezone.utc))} data-full>{updated}</span> &middot; {len(items)} <span data-i="count">{ui["count"]}</span> &middot; <span data-i="refresh">{ui["refresh"]}</span></div>
-<div class="bar">
-<form id="s"><input id="q" type="search" maxlength="80" autocomplete="off" value="{html.escape(typed, quote=True)}" placeholder="{ui["ph"]}"><button id="go" data-i="go">{ui["go"]}</button></form>
-<label{" hidden" if search else ""}><input id="w" type="checkbox"> <span data-i="watch">{ui["watch"]}</span> ({n_watch})</label>
-<label{" hidden" if search else ""}><input id="m" type="checkbox"> <span data-i="macro">{ui["macro"]}</span> ({n_macro})</label>
-<label{" hidden" if search else ""}><input id="n" type="checkbox"> <span data-i="minor">{ui["minor"]}</span> ({n_minor})</label>
+{FONTS}<style>{STYLE}</style></head><body{' class="found"' if search else ""}>
+<header><div class="in">
+<div class="top"><a class="brand" href="/">manchmake</a><div class="lang">{buttons}</div></div>
+<h1 data-i="title">{ui["title"]}</h1>
+<form id="s"><input id="q" type="search" maxlength="80" autocomplete="off" value="{html.escape(typed, quote=True)}" placeholder="{ui["ph"]}" aria-label="{ui["ph"]}"><button id="go" data-i="go">{ui["go"]}</button></form>
+</div></header>
+<main class="in">
+<div class="bar"{" hidden" if search else ""}>
+<label><input id="w" type="checkbox"><span class="f"><span data-i="watch">{ui["watch"]}</span></span></label>
+<label><input id="m" type="checkbox"><span class="f"><span data-i="macro">{ui["macro"]}</span></span></label>
+<label><input id="n" type="checkbox"><span class="f"><span data-i="minor">{ui["minor"]}</span></span></label>
 </div>
 {header}
 <ul class="news" id="list">{''.join(rows)}</ul>
 <div id="none" data-i="{empty}" hidden>{ui[empty]}</div>
 {err_block}
+<div class="sub"><span data-i="updated">{ui["updated"]}</span> <span{stamp(datetime.now(timezone.utc))} data-full>{updated}</span> &middot; {len(items)} <span data-i="count">{ui["count"]}</span> &middot; <span data-i="refresh">{ui["refresh"]}</span></div>
 </main>
 <script>
 const SEARCH={'true' if search else 'false'},[q,w,m,n]=['q','w','m','n'].map(i=>document.getElementById(i)),li=[...document.querySelectorAll('#list li')];
+// a heading before the first headline of each day, in the visitor's own time zone
+const days=[];
+li.forEach(e=>{{
+  const ts=e.querySelector('.t').dataset.ts,d=ts?new Date(+ts):null,k=d?d.toDateString():'';
+  if(!days.length||days[days.length-1].k!==k){{
+    const h=document.createElement('li');h.className='day';e.before(h);days.push({{k,d,h,items:[]}});
+  }}
+  days[days.length-1].items.push(e);
+}});
+// browsers often have no Armenian month names of their own
+const HY='հունվարի փետրվարի մարտի ապրիլի մայիսի հունիսի հուլիսի օգոստոսի սեպտեմբերի հոկտեմբերի նոյեմբերի դեկտեմբերի'.split(' ');
+function nameDays(l){{
+  const now=new Date(),y=new Date(now.getFullYear(),now.getMonth(),now.getDate()-1);
+  days.forEach(({{k,d,h}})=>{{
+    if(!d){{h.textContent='\u2014';return}}
+    const o={{day:'numeric',month:'long'}};if(d.getFullYear()!==now.getFullYear())o.year='numeric';
+    h.textContent=k===now.toDateString()?UI[l].today:k===y.toDateString()?UI[l].yday:l==='hy'?d.getDate()+' '+HY[d.getMonth()]+(o.year?', '+d.getFullYear():''):d.toLocaleDateString(l==='en'?'en-US':l,o);
+  }});
+}}
 // remember the filters, because the page reloads itself every 5 minutes
 if(!SEARCH)try{{q.value=sessionStorage.getItem('q')||'';[w,m,n].forEach(c=>c.checked=localStorage.getItem('mn_'+c.id)==='1')}}catch(e){{}}
 function f(){{
@@ -585,23 +624,25 @@ function f(){{
     const only=(!w.checked&&!m.checked)||(w.checked&&d.w==='1')||(m.checked&&d.m==='1');
     e.style.display=(only&&!(n.checked&&d.n==='1')&&e.textContent.toLowerCase().includes(s))?'':'none';
   }});
+  days.forEach(x=>{{x.h.hidden=x.items.every(e=>e.style.display==='none')}});
   none.hidden=!s||li.some(e=>e.style.display!=='none');
   try{{sessionStorage.setItem('q',q.value);[w,m,n].forEach(c=>localStorage.setItem('mn_'+c.id,c.checked?'1':'0'))}}catch(e){{}}
 }}
 q.oninput=w.onchange=m.onchange=n.onchange=f;f();
 document.querySelectorAll('[data-ts]').forEach(e=>{{
-  const d=new Date(+e.dataset.ts),p=x=>String(x).padStart(2,'0'),now=new Date();
+  const d=new Date(+e.dataset.ts),p=x=>String(x).padStart(2,'0');
   const day=p(d.getDate())+'.'+p(d.getMonth()+1),hm=p(d.getHours())+':'+p(d.getMinutes()),y=d.getFullYear();
-  e.textContent='full' in e.dataset?day+'.'+y+' '+hm:y===now.getFullYear()?day+' '+hm:day+'.'+y;
+  e.textContent='full' in e.dataset?day+'.'+y+' '+hm:hm;
 }});
 // language switch: the page holds both the translated and the original headlines
 const UI={ui_json},btns=[...document.querySelectorAll('.lang button')];
 li.forEach(e=>{{const a=e.querySelector('a'),o=e.querySelector('.orig');e._h=[a,o,o?o.textContent:a.textContent]}});
 function setLang(l){{
   const t=UI[l];
-  document.documentElement.lang=l;document.title=t.title;q.placeholder=t.ph;
+  document.documentElement.lang=l;document.title=t.title;q.placeholder=innerWidth<560?'Xunce, 3317, NVDA':t.ph;
   document.querySelectorAll('[data-i]').forEach(e=>{{e.textContent=t[e.dataset.i]}});
-  li.forEach(e=>{{const [a,o,en]=e._h,tr=a.getAttribute('data-t-'+l);a.textContent=tr||en;if(o)o.hidden=!tr}});
+  li.forEach(e=>{{const [a,o,en]=e._h,tr=a.getAttribute('data-t-'+l);a.textContent=tr||en;a.title=tr?en:'';if(o)o.hidden=!tr}});
+  q.setAttribute('aria-label',t.ph);nameDays(l);
   btns.forEach(b=>b.setAttribute('aria-pressed',b.dataset.l===l));
 }}
 let cur=document.documentElement.lang;
@@ -652,7 +693,7 @@ def search_page(typed, lang):
 WAIT_PAGE = """<!doctype html><html><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="refresh" content="%d"><title>Market News</title></head>
-<body style="font:16px system-ui,sans-serif;text-align:center;padding:20vh 16px">
+<body style="margin:0;min-height:100vh;font:16px/1.8 system-ui,sans-serif;text-align:center;padding:30vh 16px 0;box-sizing:border-box;color:#161616;background:#fff">
 <p>%s</p></body></html>"""
 LOADING = WAIT_PAGE % (4, "Նորությունները բեռնվում են...<br>Новости загружаются...<br>Loading the news...")
 BUSY = WAIT_PAGE % (30, "Շատ որոնումներ կան, մի քիչ սպասիր։<br>Слишком много запросов, подождите немного."
@@ -694,7 +735,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("Content-Security-Policy",
-                         "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; "
+                         "default-src 'none'; style-src 'unsafe-inline' https://fonts.googleapis.com; "
+                         "font-src https://fonts.gstatic.com; script-src 'unsafe-inline'; "
                          "base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
         self.end_headers()
         if self.command != "HEAD":
