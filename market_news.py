@@ -117,6 +117,36 @@ MACRO_PATTERNS = [
     r"\bunemployment\b", r"\blabou?r market\b", r"\b(?-i:JOLTS)\b", r"\bwage growth\b",
 ]
 
+# Screener: stocks that rose at least MIN_RISE percent in a day and had news that day.
+MIN_RISE = 3
+MAX_MOVERS = 24          # how many stocks the screener shows
+MOVER_NEWS = 3           # headlines shown for each of them
+# Companies checked besides the WATCHLIST, the day's top US gainers and the tickers named by the news.
+STOCKS = {
+    "AMD": ["AMD"], "INTC": ["Intel"], "MU": ["Micron"], "AVGO": ["Broadcom"], "TSM": ["TSMC"],
+    "NFLX": ["Netflix"], "PLTR": ["Palantir"], "COIN": ["Coinbase"], "ORCL": ["Oracle"], "BA": ["Boeing"],
+    "LLY": ["Eli Lilly"], "PFE": ["Pfizer"], "SMCI": ["Super Micro"], "UBER": ["Uber"], "NKE": ["Nike"],
+    "9988.HK": ["Alibaba"], "0700.HK": ["Tencent"], "1211.HK": ["BYD"], "9888.HK": ["Baidu"],
+    "1810.HK": ["Xiaomi"], "0981.HK": ["SMIC"], "3690.HK": ["Meituan"], "3317.HK": ["Xunce"],
+    "005930.KS": ["Samsung Electronics", "Samsung"], "000660.KS": ["SK hynix", "SK Hynix"],
+    "005380.KS": ["Hyundai Motor"], "000270.KS": ["Kia"], "066570.KS": ["LG Electronics"],
+    "373220.KS": ["LG Energy Solution"], "035420.KS": ["Naver"], "035720.KS": ["Kakao"],
+    "ASML.AS": ["ASML"], "SAP.DE": ["SAP"], "SIE.DE": ["Siemens"], "VOW3.DE": ["Volkswagen"],
+    "CBK.DE": ["Commerzbank"], "UCG.MI": ["UniCredit"], "RHM.DE": ["Rheinmetall"], "STLAM.MI": ["Stellantis"],
+    "MC.PA": ["LVMH"], "KER.PA": ["Kering"], "AIR.PA": ["Airbus"], "NOVO-B.CO": ["Novo Nordisk"],
+    "BP.L": ["BP"], "SHEL.L": ["Shell"], "AZN.L": ["AstraZeneca"],
+}
+# Opinion pieces that are not the reason of any move.
+NOT_EVENT = (r"fair value|under ?valued|over ?valued|better value|value stock|featured highlights|zacks|"
+             r"\bbuy now\b|should you|stocks? to (?:buy|watch)|bull case|moving average|\bbargain\b|"
+             r"trades? at a discount|price performance|compared to|i asked chatgpt|"
+             r"trending stock|stock price, news|how to trade|52-week|mark your calendars|market forecast|"
+             r"\bvs\b|family office|options market|stay ahead|to present at|stock outlook|market size|"
+             r"stock fans|\bquote\b")
+# Headlines that speak about the rise itself usually name its reason.
+RISE_WORDS = (r"\b(?:jump|surge|soar|climb|rall(?:y|ies)|rall|gain|rise|spike|pop|rocket)(?:s|ed|ing|ied)?\b|"
+              r"\b(?:rising|surging|soaring|rose|higher)\b|\bup \d")
+
 MAX_ITEMS = 320          # how many headlines to show
 MAX_FOUND = 40           # how many headlines a company search shows
 BATCH = 25               # headlines translated with one request
@@ -161,6 +191,7 @@ def parse_feed(source, data):
         if local(el.tag) not in ("item", "entry"):
             continue
         title = link = date = None
+        symbols = []
         for child in el:
             name = local(child.tag)
             if name == "title":
@@ -169,8 +200,10 @@ def parse_feed(source, data):
                 link = (child.get("href") or child.text or "").strip() or link
             elif name in ("pubDate", "published", "updated", "date"):
                 date = date or parse_date(child.text)
+            elif name == "category" and "/symbol/" in (child.get("domain") or ""):
+                symbols.append(child.get("domain").rsplit("/", 1)[1].upper())
         if title and link and link.startswith(("http://", "https://")):
-            items.append({"source": source, "title": title, "link": link, "date": date})
+            items.append({"source": source, "title": title, "link": link, "date": date, "sym": symbols})
     return items
 
 
@@ -300,10 +333,10 @@ def translate_items(items, lang):
         print(f"   ! {failed} headlines could not be translated to {lang} (shown in English){problem}")
 
 
-def compile_watchlist():
+def compile_names(companies):
     """Ticker -> regex. Names match as whole words, as written or in capitals."""
     out = {}
-    for ticker, names in WATCHLIST.items():
+    for ticker, names in companies.items():
         words = {ticker}
         for name in names:
             words.update((name, name.upper()))
@@ -312,7 +345,8 @@ def compile_watchlist():
     return out
 
 
-WATCH_RE = compile_watchlist()
+WATCH_RE = compile_names(WATCHLIST)
+STOCK_RE = compile_names(STOCKS)
 NOT_COMPANY_RE = re.compile("|".join(map(re.escape, NOT_COMPANY)) or r"(?!)", re.I)
 MACRO_RE = re.compile("|".join(MACRO_PATTERNS), re.I)
 # The Fed's own press releases always name the Fed, but many are about bank supervision or
@@ -470,6 +504,162 @@ def search_company(typed, known=()):
     return {**best, "others": found[1:6]}, newest(items, MAX_FOUND), errors
 
 
+# ------------------------------------------------------------ screener
+YAHOO = "https://query1.finance.yahoo.com"
+BAR = 900                # seconds between two prices of a chart
+NOT_EVENT_RE = re.compile(NOT_EVENT, re.I)
+RISE_RE = re.compile(RISE_WORDS, re.I)
+LISTED_RE = re.compile(r"\((?:NASDAQ|NYSE|AMEX)[^:()]*:\s*([A-Z][A-Z.]{0,5})\)", re.I)
+TAGGED = {}              # ticker -> its recent news; kept between updates, feeds are short
+
+
+def symbols_of(it):
+    """Tickers a headline is about."""
+    title = NOT_COMPANY_RE.sub(" ", it["title"])
+    found = it.get("sym", []) + [x.upper().replace(".", "-") for x in LISTED_RE.findall(title)]
+    found += tickers_in(title) + [s for s, rx in STOCK_RE.items() if rx.search(title)]
+    found = list(dict.fromkeys(s for s in found if re.fullmatch(r"[A-Z0-9][A-Z0-9.-]*", s)))
+    return found if len(found) <= 5 else []  # a long list is a market overview
+
+
+def drop_spikes(points):
+    """Removes single wrong prices: a jump that is completely gone at the next price."""
+    out = points[:1]
+    for i in range(1, len(points) - 1):
+        before, price, after = out[-1][1], points[i][1], points[i + 1][1]
+        jump = price / before - 1
+        if abs(jump) < 0.04 or abs(after / before - 1) > abs(jump) / 4:
+            out.append(points[i])
+    return out + points[1:][-1:]
+
+
+def load_prices(symbols):
+    """Prices of the last 5 days, before and after hours included: {symbol: (meta, [(time, price)])}."""
+    def load(group):
+        data = get_json(f"{YAHOO}/v7/finance/spark?symbols={quote(','.join(group))}"
+                        "&interval=15m&range=5d&includePrePost=true")
+        out = {}
+        for one in data["spark"]["result"] or []:
+            try:
+                body = one["response"][0]
+                closes = body["indicators"]["quote"][0]["close"]
+                points = [(t, p) for t, p in zip(body["timestamp"], closes) if p]
+                if points and body["meta"].get("instrumentType") == "EQUITY":
+                    out[one["symbol"]] = body["meta"], drop_spikes(points)
+            except (KeyError, IndexError, TypeError):  # no trades: skip this stock only
+                pass
+        return out
+
+    groups = [symbols[i:i + 20] for i in range(0, len(symbols), 20)]
+    prices, problem = {}, None
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        for job in [pool.submit(load, group) for group in groups]:
+            try:
+                prices.update(job.result())
+            except Exception as exc:
+                problem = f"{type(exc).__name__}: {exc}"
+    return prices, problem
+
+
+def find_rise(meta, points):
+    """The latest of the last two trading days with a rise of MIN_RISE percent, or None."""
+    periods = meta.get("tradingPeriods") or []
+    if isinstance(periods, dict):
+        periods = periods.get("regular") or []
+    days = {(p["start"], p["end"]) for group in periods for p in (group if isinstance(group, list) else [group])}
+    now = (meta.get("currentTradingPeriod") or {}).get("regular")
+    if now:
+        days.add((now["start"], now["end"]))
+    days = sorted(days)
+    last_time, checked = points[-1][0], 0
+    for i in range(len(days) - 1, 0, -1):
+        (before, closed), (_, end) = days[i - 1], days[i]
+        if last_time < closed:   # this day has no prices yet
+            continue
+        latest = checked == 0
+        checked += 1
+        if checked > 2:
+            break
+        base = [p for t, p in points if before <= t < closed]
+        day = [p for t, p in points if closed <= t and (latest or t < end)]
+        if len(base) < 4 or len(day) < 4 or base[-1] < (1 if meta.get("currency") == "USD" else 0):
+            continue             # hardly traded: the price says nothing
+        rise = (day[-1] / base[-1] - 1) * 100
+        if rise >= MIN_RISE:
+            return {"rise": rise, "ref": base[-1], "from": closed,
+                    "to": None if latest else end, "chart": [x for x in points if x[0] >= before]}
+    return None
+
+
+def add_reaction(it, chart):
+    """Where the headline stands on the chart, and how the price moved around and after it."""
+    when = it["date"].timestamp()
+    at = next((i for i, (t, _) in enumerate(chart) if t + BAR > when), len(chart) - 1)
+    # the press release is often a few minutes older than the headline about it
+    base = max(at - 2, 0)
+    price = chart[base][1]
+    return {**it, "at": at, "jump": chart[min(at + 4, len(chart) - 1)][1] / price - 1,
+            "since": (chart[-1][1] / price - 1) * 100 if at < len(chart) - 1 else None}
+
+
+def find_movers(items):
+    """Returns (movers, error); movers is None when no prices could be loaded."""
+    now = datetime.now(timezone.utc)
+    for it in items:
+        if it["date"]:
+            for symbol in symbols_of(it):
+                TAGGED.setdefault(symbol, []).append(it)
+    for symbol in list(TAGGED):
+        TAGGED[symbol] = newest([it for it in TAGGED[symbol] if now - it["date"] < timedelta(days=5)], 12)
+        if not TAGGED[symbol]:
+            del TAGGED[symbol]
+    problem, gainers = None, []
+    try:
+        data = get_json(f"{YAHOO}/v1/finance/screener/predefined/saved?scrIds=day_gainers&count=50")
+        gainers = [q["symbol"] for q in data["finance"]["result"][0]["quotes"]]
+    except Exception as exc:
+        problem = f"{type(exc).__name__}: {exc}"
+    symbols = list(dict.fromkeys([*gainers, *WATCHLIST, *STOCKS, *TAGGED]))[:300]
+    prices, failed = load_prices(symbols)
+    if not prices:
+        return None, failed or problem or "no prices"
+
+    rising = []
+    for symbol, (meta, points) in prices.items():
+        rise = find_rise(meta, points)
+        if rise:
+            name = meta.get("longName") or meta.get("shortName") or symbol
+            rising.append({**rise, "symbol": symbol, "name": name, "short": meta.get("shortName") or "",
+                           "price": points[-1][1], "cur": meta.get("currency") or "",
+                           "dec": min(meta.get("priceHint", 2), 2),
+                           "zone": meta.get("gmtoffset") or 0})
+    rising.sort(key=lambda m: m["rise"], reverse=True)
+
+    def add_news(m):
+        terms = company_terms(m, "")
+        found = fetch(("Yahoo Finance", "https://feeds.finance.yahoo.com/rss/2.0/headline"
+                       f"?s={quote(m['symbol'])}&region=US&lang=en-US"))[1]
+        if "." in m["symbol"]:  # Yahoo has little news about companies outside the US
+            found += google_news(terms, " (stock OR shares) when:3d")[0]
+        mention = mention_regex(terms, m["symbol"])
+        found = [it for it in found if mention.search(it["title"])] + TAGGED.get(m["symbol"], [])
+        end = m["to"] or now.timestamp()
+        found = [it for it in found if it["date"] and m["from"] <= it["date"].timestamp() <= end
+                 and not NOT_EVENT_RE.search(it["title"])]
+        found = [add_reaction(it, m["chart"]) for it in newest(found, 50)]
+        # the headline with the strongest rise around it is the likely reason
+        found.sort(key=lambda it: it["jump"] + (0.02 if RISE_RE.search(it["title"]) else 0), reverse=True)
+        m["news"] = sorted(found[:MOVER_NEWS], key=lambda it: it["date"])
+        m["main"] = m["news"].index(found[0]) if found else 0
+        return m
+
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        movers = [m for m in pool.map(add_news, rising[:60]) if m["news"]]
+    movers = movers[:MAX_MOVERS]
+    movers.sort(key=lambda m: (m["to"] is None, m["rise"]), reverse=True)
+    return movers, failed or problem
+
+
 # ------------------------------------------------------- look of the page
 FONTS = ('<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>'
          '<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Manrope:wght@400..800'
@@ -516,19 +706,29 @@ form:focus-within{border-color:var(--hot)}
 #landlist{position:absolute;z-index:5;top:calc(100% + 6px);right:0;min-width:max(100%,190px);padding:6px;background:var(--bg);border:1px solid #c3d2c3;border-radius:12px;box-shadow:0 10px 28px rgba(20,50,30,.14)}
 #landlist .f{width:100%;min-height:44px}
 @media(min-width:561px){#landlist{right:auto;left:0}}
-#fav .t{white-space:pre-line}#fav .item:first-child{border-top:2px solid var(--green)}#fav{padding-top:18px}
+#fav .t,#mov .t{white-space:pre-line}#fav .item:first-child{border-top:2px solid var(--green)}#fav{padding-top:18px}
 .meta{display:flex;flex-wrap:wrap;gap:4px 10px;align-items:center;margin-top:4px;font-size:13px;color:var(--mut)}
 .tk,.mc{color:var(--hot);background:var(--pale);border-radius:6px;padding:1px 8px;font-weight:600}
+.intro{color:var(--mut);font-size:14px;margin:20px 0 0}
+.mv{padding:26px 0 6px;border-bottom:2px solid var(--green)}.mv .item:last-child{border:0}
+.mh{display:flex;justify-content:space-between;gap:16px;align-items:baseline}.mh b{font-size:19px;letter-spacing:-.01em;margin-right:8px}.mh .nm{color:var(--mut);font-size:14px}
+.up{font-size:19px;font-weight:700;color:var(--hot);white-space:nowrap;text-align:right}.up small{display:block;font-size:13px;font-weight:500;color:var(--mut)}
+.ch{position:relative;height:190px;margin:8px 0 4px;touch-action:pan-y}.ch svg{display:block;width:100%;height:100%;overflow:visible}
+.ch text{font-size:12px;fill:var(--mut);font-variant-numeric:tabular-nums}.ch .n{font-weight:700;fill:var(--hot);text-anchor:middle}.ch .n.on{fill:var(--ink)}
+.tip{position:absolute;top:0;z-index:2;pointer-events:none;max-width:240px;padding:6px 10px;font-size:13px;line-height:1.4;background:var(--bg);border:1px solid #c3d2c3;border-radius:9px;box-shadow:0 6px 18px rgba(20,50,30,.12)}.tip b{display:block}
+.no{display:inline-grid;place-items:center;width:20px;height:20px;border-radius:50%;border:1.5px solid var(--hot);color:var(--hot);font-size:12px;font-weight:700}.no.on{background:var(--green);border-color:var(--green);color:var(--ink)}
+.since{color:var(--hot);font-weight:600}
 #none,.nofav{padding:36px 0;color:var(--mut)}
 .err{padding-top:20px;color:var(--mut);font-size:13px}.err summary{cursor:pointer}
 .sub{padding:28px 0 40px;color:var(--mut);font-size:13px}
-@media(max-width:560px){.item{grid-template-columns:34px 46px minmax(0,1fr)}h1{margin-top:24px;font-size:24px}}
+@media(max-width:560px){.tabs{gap:4px 2px;margin-left:-9px}.tabs .f{padding:0 9px;font-size:14px}.item{grid-template-columns:34px 46px minmax(0,1fr)}h1{margin-top:24px;font-size:24px}}
 """
 
 
 # Page texts. The page has a switch between the translation language and English.
 UI = {
-    "en": {"name": "English", "title": "Market News", "all": "All", "lands": "Countries", "us": "USA", "cn": "China", "kr": "Korea",
+    "en": {"name": "English", "title": "Market News", "all": "All", "mov": "Screener", "movintro": "Stocks that rose more than 3% in a day and had news. The line turns green at the most likely news.",
+           "nomov": "No such news right now.", "since": "since the news", "close": "previous close", "lands": "Countries", "us": "USA", "cn": "China", "kr": "Korea",
            "eu": "Europe", "updated": "Updated",
            "count": "headlines", "refresh": "page refreshes every 5 min",
            "ph": "Company or number (e.g. Xunce, 3317, NVDA)", "badge": "Fed & macro", "failed": "Feeds that failed",
@@ -536,7 +736,8 @@ UI = {
            "nofav": "Nothing here yet. Press the circle next to a headline to keep it here.", "yday": "Yesterday",
            "others": "Other matches:", "none": "No news found.",
            "hint": "Not in the current list. Press Search to look for this company's news."},
-    "ru": {"name": "Русский", "title": "Новости рынков", "all": "Все", "lands": "Страны", "us": "США", "cn": "Китай", "kr": "Корея",
+    "ru": {"name": "Русский", "title": "Новости рынков", "all": "Все", "mov": "Скринер", "movintro": "Акции, которые выросли за день больше чем на 3% и по которым вышли новости. Линия становится зелёной с самой вероятной новости.",
+           "nomov": "Сейчас таких новостей нет.", "since": "после новости", "close": "прошлое закрытие", "lands": "Страны", "us": "США", "cn": "Китай", "kr": "Корея",
            "eu": "Европа", "updated": "Обновлено",
            "count": "новостей", "refresh": "страница обновляется каждые 5 мин",
            "ph": "Компания или номер (например: Xunce, 3317, NVDA)", "badge": "ФРС и макро", "failed": "Не загрузились источники",
@@ -544,7 +745,8 @@ UI = {
            "nofav": "Пока пусто. Нажмите кружок рядом с новостью, и она появится здесь.", "yday": "Вчера",
            "others": "Другие совпадения:", "none": "Новостей не найдено.",
            "hint": "В текущем списке нет. Нажмите «Найти», чтобы найти новости этой компании."},
-    "hy": {"name": "Հայերեն", "title": "Շուկայի նորություններ", "all": "Բոլորը", "lands": "Երկրներ", "us": "ԱՄՆ", "cn": "Չինաստան",
+    "hy": {"name": "Հայերեն", "title": "Շուկայի նորություններ", "all": "Բոլորը", "mov": "Սքրիներ", "movintro": "Բաժնետոմսեր, որոնք մեկ օրում աճել են 3%-ից ավելի և նորություն ունեն։ Գիծը կանաչում է ամենահավանական նորության պահից։",
+           "nomov": "Հիմա այդպիսի նորություն չկա։", "since": "նորությունից հետո", "close": "նախորդ փակումը", "lands": "Երկրներ", "us": "ԱՄՆ", "cn": "Չինաստան",
            "kr": "Կորեա", "eu": "Եվրոպա", "updated": "Թարմացվել է",
            "count": "նորություն", "refresh": "էջը թարմանում է 5 րոպեն մեկ",
            "ph": "Ընկերություն կամ համար (օր.՝ Xunce, 3317, NVDA)", "badge": "Fed և մակրո", "failed": "Չբեռնված աղբյուրներ",
@@ -586,7 +788,54 @@ def search_header(info, typed, lang, ui):
             f'<div class="co"><b>{esc(info["name"])}</b> <span>{where}</span></div>{others}')
 
 
-def render(items, errors, lang=None, search=None, typed=""):
+CURRENCY = {"USD": "$", "EUR": "\u20ac", "GBP": "\u00a3", "KRW": "\u20a9", "HKD": "HK$", "GBp": "p "}
+
+
+def news_row(it, lang, ui, places="", extra=""):
+    hits, macro = classify(it["title"])
+    badges = "".join(f'<span class="tk">{html.escape(t)}</span>' for t in hits)
+    if macro:
+        badges += '<span class="mc" data-i="badge">' + ui["badge"] + "</span>"
+    trs = {c: v for c, v in it.get("tr", {}).items() if v and v != it["title"]}
+    shown = trs.get(lang, it["title"])
+    attrs = "".join(f' data-t-{html.escape(c, quote=True)}="{html.escape(v, quote=True)}"'
+                    for c, v in trs.items())
+    hidden = " hidden" if shown == it["title"] else ""
+    orig = f'<div class="orig"{hidden}>{html.escape(it["title"])}</div>' if trs else ""
+    return (f'<li class="item" data-r="{" ".join(sorted(it.get("r", ())))}">'
+            f'<span class="t"{stamp(it["date"])}{" data-day" if extra else ""}>{show_date(it["date"])}</span><div>'
+            f'<a href="{html.escape(it["link"], quote=True)}" target="_blank" rel="noopener"{attrs}>'
+            f'{html.escape(shown)}</a>{orig}<div class="meta">{extra if extra else ""}'
+            f'<span class="s">{html.escape(it["source"])}</span>{places}{badges if not extra else ""}</div></div></li>')
+
+
+def mover_card(m, lang, ui):
+    """One stock of the screener: the rise, the chart, the numbered headlines."""
+    money = CURRENCY.get(m["cur"], m["cur"] + " ")
+    chart, days = m["chart"], []
+    for i, (t, _) in enumerate(chart):  # where each calendar day of the exchange begins
+        day = datetime.fromtimestamp(t + m["zone"], timezone.utc).strftime("%d.%m")
+        if not days or days[-1][1] != day:
+            days.append([i, day])
+    start = chart[0][0]
+    data = {"s": start, "t": [(t - start) // 60 for t, _ in chart], "p": [float(f"{p:.6g}") for _, p in chart],
+            "ref": m["ref"], "days": days, "n": [it["at"] for it in m["news"]], "main": m["main"],
+            "cur": money, "dec": m["dec"]}
+    rows = ""
+    for i, it in enumerate(m["news"]):
+        mark = f'<span class="no{" on" if i == m["main"] else ""}">{i + 1}</span>'
+        if it["since"] is not None and it["since"] >= 0.1:
+            mark += f'<span class="since">+{it["since"]:.1f}% <span data-i="since">{ui["since"]}</span></span>'
+        rows += news_row(it, lang, ui, extra=mark)
+    day = datetime.fromtimestamp((m["to"] or chart[-1][0]) + m["zone"], timezone.utc).strftime("%d.%m")
+    return (f'<article class="mv"><div class="mh"><div><b>{html.escape(m["symbol"])}</b>'
+            f'<span class="nm">{html.escape(m["name"])}</span></div>'
+            f'<div class="up">+{m["rise"]:.1f}%<small>{html.escape(money)}{m["price"]:,.{m["dec"]}f} &middot; {day}</small></div></div>'
+            f'<div class="ch" data-c="{html.escape(json.dumps(data, separators=(",", ":")), quote=True)}"></div>'
+            f'<ul class="news">{rows}</ul></article>')
+
+
+def render(items, errors, lang=None, search=None, typed="", movers=()):
     """The news page, or with `search` (company info) the page of one company."""
     lang = lang or "en"
     # a language without its own page texts gets the English ones
@@ -598,26 +847,10 @@ def render(items, errors, lang=None, search=None, typed=""):
     ui_json = json.dumps(texts, ensure_ascii=False).replace("<", "\\u003c")
     rows = []
     for it in items:
-        hits, macro = classify(it["title"])
-        when = show_date(it["date"])
-        badges = "".join(f'<span class="tk">{html.escape(t)}</span>' for t in hits)
-        if macro:
-            badges += '<span class="mc" data-i="badge">' + ui["badge"] + "</span>"
         places = "" if search else "".join(
             f'<span data-i="{c}">{ui[c]}</span>' for c in ("us", "cn", "kr", "eu") if c in it.get("r", ()))
-        trs = {c: v for c, v in it.get("tr", {}).items() if v and v != it["title"]}
-        shown = trs.get(lang, it["title"])
-        attrs = "".join(f' data-t-{html.escape(c, quote=True)}="{html.escape(v, quote=True)}"'
-                        for c, v in trs.items())
-        hidden = " hidden" if shown == it["title"] else ""
-        orig = f'<div class="orig"{hidden}>{html.escape(it["title"])}</div>' if trs else ""
-        rows.append(
-            f'<li class="item" data-r="{" ".join(sorted(it.get("r", ())))}">'
-            f'<span class="t"{stamp(it["date"])}>{when}</span><div>'
-            f'<a href="{html.escape(it["link"], quote=True)}" target="_blank" rel="noopener"{attrs}>'
-            f'{html.escape(shown)}</a>{orig}'
-            f'<div class="meta"><span class="s">{html.escape(it["source"])}</span>{places}{badges}</div></div></li>'
-        )
+        rows.append(news_row(it, lang, ui, places))
+    cards = "".join(mover_card(m, lang, ui) for m in movers)
     err = "".join(f"<li>{html.escape(s)}: {html.escape(e)}</li>" for s, e in errors)
     err_block = f'<details class="err"><summary><span data-i="failed">{ui["failed"]}</span> ({len(errors)})</summary><ul>{err}</ul></details>' if errors else ""
     header = search_header(search, typed, lang, ui) if search else ""
@@ -637,6 +870,7 @@ def render(items, errors, lang=None, search=None, typed=""):
 <main class="in">
 <div class="bar tabs">
 <button type="button" class="f" data-tab="all" data-i="all">{ui["all"]}</button>
+<button type="button" class="f" data-tab="mov" data-i="mov">{ui["mov"]}</button>
 <button type="button" class="f" data-tab="fav" id="v"><span data-i="fav">{ui["fav"]}</span><b id="vn"></b></button>
 <div class="menu">
 <button type="button" class="f" id="lands" aria-expanded="false" aria-controls="landlist"><span data-i="lands">{ui["lands"]}</span></button>
@@ -653,12 +887,13 @@ def render(items, errors, lang=None, search=None, typed=""):
 <div id="none" data-i="{empty}" hidden>{ui[empty]}</div>
 </div>
 <ul class="news" id="fav" hidden></ul>
+<section id="mov" hidden><p class="intro" data-i="movintro">{ui["movintro"]}</p>{cards or f'<div class="nofav" data-i="nomov">{ui["nomov"]}</div>'}</section>
 {err_block}
 <div class="sub"><span data-i="updated">{ui["updated"]}</span> <span{stamp(datetime.now(timezone.utc))} data-full>{updated}</span> &middot; {len(items)} <span data-i="count">{ui["count"]}</span> &middot; <span data-i="refresh">{ui["refresh"]}</span></div>
 </main>
 <script>
 let tab='all';
-const SEARCH={'true' if search else 'false'},q=document.getElementById('q'),li=[...document.querySelectorAll('#list li')];
+const SEARCH={'true' if search else 'false'},q=document.getElementById('q'),li=[...document.querySelectorAll('#list li')],rows=[...document.querySelectorAll('#list li,#mov .item')];
 // a heading before the first headline of each day, in the visitor's own time zone
 const days=[];
 li.forEach(e=>{{
@@ -692,12 +927,12 @@ function f(){{
   none.hidden=li.some(e=>e.style.display!=='none');none.dataset.i=s?'hint':'none';none.textContent=UI[document.documentElement.lang][none.dataset.i];
   try{{sessionStorage.setItem('q',q.value)}}catch(e){{}}
 }}
-q.addEventListener('input',()=>{{if(favOn&&!SEARCH)showTab('all')}});
+q.addEventListener('input',()=>{{if((favOn||tab==='mov')&&!SEARCH)showTab('all')}});
 q.oninput=f;
 document.querySelectorAll('[data-ts]').forEach(e=>{{
   const d=new Date(+e.dataset.ts),p=x=>String(x).padStart(2,'0');
   const day=p(d.getDate())+'.'+p(d.getMonth()+1),hm=p(d.getHours())+':'+p(d.getMinutes()),y=d.getFullYear();
-  e.textContent='full' in e.dataset?day+'.'+y+' '+hm:hm;
+  e.textContent='full' in e.dataset?day+'.'+y+' '+hm:'day' in e.dataset?day+'\\n'+hm:hm;
 }});
 // favorites: kept in this browser, with the headline itself, so they stay after the news leaves the feed
 const tabs=[...document.querySelectorAll('[data-tab]')],favList=document.getElementById('fav'),feed=document.getElementById('feed');
@@ -729,8 +964,58 @@ function drawFavs(){{
   if(!all.length){{const e=document.createElement('li');e.className='nofav';e.textContent=UI[l].nofav;favList.append(e)}}
   paintDots();
 }}
+// screener charts: the price, the previous close, and a numbered mark where each headline came out
+const mov=document.getElementById('mov');
+function drawCharts(){{mov.querySelectorAll('.ch').forEach(drawChart)}}
+function drawChart(box){{
+  const c=box._c||(box._c=JSON.parse(box.dataset.c)),T=UI[document.documentElement.lang],W=box.clientWidth,H=box.clientHeight,last=c.p.length-1;
+  if(!W)return;
+  const NS='http://www.w3.org/2000/svg',svg=document.createElementNS(NS,'svg'),mk=(tag,at,text)=>{{const e=document.createElementNS(NS,tag);for(const k in at)e.setAttribute(k,at[k]);if(text!=null)e.textContent=text;svg.append(e);return e}};
+  const money=v=>c.cur+v.toLocaleString('en-US',{{minimumFractionDigits:c.dec,maximumFractionDigits:c.dec}}),pct=v=>(v>=c.ref?'+':'\u2212')+Math.abs((v/c.ref-1)*100).toFixed(1)+'%';
+  const X=i=>5+i/last*(W-10);
+  // marks closer than their own width go to separate rows
+  const spots=c.n.map(i=>Math.min(Math.max(X(i),11),W-11)),row=[];
+  spots.forEach((x,i)=>{{let r=0;while(spots.some((y,j)=>j<i&&row[j]===r&&Math.abs(y-x)<24))r++;row.push(r)}});
+  const top=26+24*Math.max(...row),bottom=H-24,lo=Math.min(c.ref,...c.p),hi=Math.max(c.ref,...c.p),Y=v=>bottom-6-(v-lo)/(hi-lo||1)*(bottom-top-12);
+  const path=(a,b)=>{{let d='';for(let i=a;i<=b;i++)d+=(i>a?'L':'M')+X(i).toFixed(1)+' '+Y(c.p[i]).toFixed(1);return d}};
+  svg.setAttribute('role','img');svg.setAttribute('aria-label',money(c.p[last])+', '+pct(c.p[last]));
+  c.days.forEach(([i,day],k)=>{{
+    if(i)mk('line',{{x1:X(i),x2:X(i),y1:top,y2:bottom,stroke:'#e4eae4'}});
+    const next=k+1<c.days.length?X(c.days[k+1][0]):W;if(next-X(i)>40)mk('text',{{x:X(i)+(i?4:0),y:H-6}},day);
+  }});
+  mk('line',{{x1:0,x2:W,y1:Y(c.ref),y2:Y(c.ref),stroke:'#9fb0a2','stroke-dasharray':'3 4'}});
+  const from=c.n[c.main],line={{fill:'none','stroke-width':2,'stroke-linejoin':'round','stroke-linecap':'round'}};
+  mk('path',{{...line,d:path(0,from),stroke:'#8c9b90'}});mk('path',{{...line,d:path(from,last),stroke:'#4f9a3a'}});
+  // the name of the dashed line goes where the price does not cross it
+  const name=mk('text',{{stroke:'#fff','stroke-width':4,'paint-order':'stroke'}},T.close+' '+money(c.ref));
+  box.replaceChildren(svg);const long=name.getComputedTextLength()+8,y0=Y(c.ref);
+  const free=([right,dy])=>c.p.every((p,i)=>(right?X(i)<W-long:X(i)>long)||Y(p)<y0+dy-14||Y(p)>y0+dy+4)&&y0+dy<bottom+2;
+  const [right,dy]=[[1,-6],[0,-6],[1,15],[0,15]].find(free)||[1,-6];
+  name.setAttribute('x',right?W-2:2);name.setAttribute('y',y0+dy);name.setAttribute('text-anchor',right?'end':'start');
+  c.n.forEach((i,k)=>{{
+    const on=k===c.main,x=spots[k],y=11+24*row[k];
+    mk('line',{{x1:x,x2:X(i),y1:y+10,y2:Y(c.p[i]),stroke:on?'#4f9a3a':'#9fb0a2'}});
+    mk('circle',{{cx:X(i),cy:Y(c.p[i]),r:4,fill:on?'#4f9a3a':'#8c9b90',stroke:'#fff','stroke-width':2}});
+    mk('circle',{{cx:x,cy:y,r:10,fill:on?'#85bb65':'#fff',stroke:on?'#85bb65':'#2b6a3f','stroke-width':1.5}});
+    mk('text',{{x,y:y+4.5,class:'n'+(on?' on':'')}},k+1);
+  }});
+  const cross=mk('line',{{y1:top,y2:bottom,stroke:'#14231a','stroke-width':1,visibility:'hidden'}}),spot=mk('circle',{{r:4,fill:'#14231a',stroke:'#fff','stroke-width':2,visibility:'hidden'}});
+  const tip=document.createElement('div');tip.className='tip';tip.hidden=true;box.replaceChildren(svg,tip);
+  const heads=[...box.nextElementSibling.querySelectorAll('.item a')];
+  const show=e=>{{
+    const i=Math.max(0,Math.min(last,Math.round((e.clientX-box.getBoundingClientRect().left-5)/(W-10)*last)));
+    const d=new Date((c.s+c.t[i]*60)*1000),p=x=>String(x).padStart(2,'0'),b=document.createElement('b');
+    b.textContent=money(c.p[i])+'  '+pct(c.p[i]);tip.replaceChildren(b,p(d.getDate())+'.'+p(d.getMonth()+1)+' '+p(d.getHours())+':'+p(d.getMinutes()));
+    c.n.forEach((n,k)=>{{if(Math.abs(X(n)-X(i))<7){{const h=document.createElement('div');h.textContent=(k+1)+'. '+heads[k].textContent;tip.append(h)}}}});
+    cross.setAttribute('x1',X(i));cross.setAttribute('x2',X(i));spot.setAttribute('cx',X(i));spot.setAttribute('cy',Y(c.p[i]));
+    cross.setAttribute('visibility','visible');spot.setAttribute('visibility','visible');tip.hidden=false;
+    const w=tip.offsetWidth;tip.style.left=(X(i)+w+14>W?Math.max(0,X(i)-w-12):X(i)+12)+'px';
+  }},hide=()=>{{tip.hidden=true;cross.setAttribute('visibility','hidden');spot.setAttribute('visibility','hidden')}};
+  box.onpointermove=box.onpointerdown=show;box.onpointerleave=hide;
+}}
+let redraw;addEventListener('resize',()=>{{clearTimeout(redraw);redraw=setTimeout(()=>{{if(!mov.hidden)drawCharts()}},120)}});
 const lands=document.getElementById('lands'),landList=document.getElementById('landlist');
-function openLands(on){{landList.hidden=!on;lands.setAttribute('aria-expanded',on)}}
+function openLands(on){{landList.hidden=!on;if(on){{const x=lands.getBoundingClientRect().left+200>innerWidth;landList.style.left=x?'auto':'0';landList.style.right=x?'0':'auto'}}lands.setAttribute('aria-expanded',on)}}
 lands.onclick=()=>openLands(landList.hidden);
 addEventListener('click',e=>{{if(!e.target.closest('.menu'))openLands(false)}});
 addEventListener('keydown',e=>{{if(e.key==='Escape'&&!landList.hidden){{openLands(false);lands.focus()}}}});
@@ -740,30 +1025,30 @@ function showTab(k){{
   if(SEARCH&&k&&k!=='fav'){{location.href='/';return}}
   tab=k;favOn=k==='fav';
   tabs.forEach(b=>b.setAttribute('aria-pressed',b.dataset.tab===k));
-  favList.hidden=!favOn;feed.hidden=favOn;openLands(false);
+  favList.hidden=!favOn;mov.hidden=k!=='mov';feed.hidden=favOn||k==='mov';openLands(false);
   const land=landList.querySelector('[data-tab="'+k+'"]'),name=lands.firstElementChild;  // the button shows the chosen country
   lands.setAttribute('aria-pressed',!!land);name.dataset.i=land?k:'lands';name.textContent=UI[document.documentElement.lang][name.dataset.i];
-  favOn?drawFavs():f();
+  favOn?drawFavs():k==='mov'?drawCharts():f();
 }}
 loadFavs();
-li.forEach(e=>{{
+rows.forEach(e=>{{
   const a=e.querySelector('a'),o=e.querySelector('.orig'),x={{u:a.href,e:o?o.textContent:a.textContent,t:{{}},s:e.querySelector('.s').textContent,d:+e.querySelector('.t').dataset.ts||0}};
   for(const n of a.getAttributeNames())if(n.startsWith('data-t-'))x.t[n.slice(7)]=a.getAttribute(n);
   if(favs[x.u])favs[x.u].t={{...favs[x.u].t,...x.t}};  // a translation that arrived later
   e.prepend(dot(x));
 }});
-if(li.some(e=>favs[e.querySelector('a').href]))saveFavs();
+if(rows.some(e=>favs[e.querySelector('a').href]))saveFavs();
 tabs.forEach(b=>b.onclick=()=>showTab(b.dataset.tab));
 document.querySelectorAll('.brand,.back').forEach(a=>a.addEventListener('click',()=>{{try{{sessionStorage.removeItem('mn_tab')}}catch(e){{}}}}));
 addEventListener('storage',e=>{{if(e.key==='mn_favs'){{loadFavs();favOn?drawFavs():paintDots()}}}});
 // language switch: the page holds both the translated and the original headlines
 const UI={ui_json},btns=[...document.querySelectorAll('.lang button')];
-li.forEach(e=>{{const a=e.querySelector('a'),o=e.querySelector('.orig');e._h=[a,o,o?o.textContent:a.textContent]}});
+rows.forEach(e=>{{const a=e.querySelector('a'),o=e.querySelector('.orig');e._h=[a,o,o?o.textContent:a.textContent]}});
 function setLang(l){{
   const t=UI[l];
   document.documentElement.lang=l;document.title=t.title;q.placeholder=innerWidth<560?'Xunce, 3317, NVDA':t.ph;
   document.querySelectorAll('[data-i]').forEach(e=>{{e.textContent=t[e.dataset.i]}});
-  li.forEach(e=>{{const [a,o,en]=e._h,tr=a.getAttribute('data-t-'+l);a.textContent=tr||en;a.title=tr?en:'';if(o)o.hidden=!tr}});
+  rows.forEach(e=>{{const [a,o,en]=e._h,tr=a.getAttribute('data-t-'+l);a.textContent=tr||en;a.title=tr?en:'';if(o)o.hidden=!tr}});
   q.setAttribute('aria-label',t.ph);nameDays(l);favOn?drawFavs():paintDots();
   btns.forEach(b=>b.setAttribute('aria-pressed',b.dataset.l===l));
 }}
@@ -779,7 +1064,7 @@ btns.forEach(b=>b.onclick=()=>{{
   try{{localStorage.setItem('mn_lang',l)}}catch(e){{}}
   // search results are translated only to the language in use, so another one is loaded
   if(SEARCH&&l!=='en'&&l!==first){{go(new URLSearchParams(location.search).get('q'),l);return}}
-  cur=l;setLang(l);f();
+  cur=l;setLang(l);tab==='mov'?drawCharts():f();
 }});
 // company search: needs the running script, so it is off when the file is opened directly
 const form=document.getElementById('s'),btn=document.getElementById('go');
@@ -954,12 +1239,21 @@ def build(lang=None):
     LATEST["items"] = items
     if not LATEST.get("page"):  # first run: show the headlines before they are translated
         LATEST["page"] = render(items, errors, lang)
+    try:
+        movers, problem = find_movers(items)
+    except Exception as exc:  # the news must appear even if the screener fails
+        movers, problem = None, f"{type(exc).__name__}: {exc}"
+    if problem:
+        errors.append(("Yahoo prices", problem))
+    if movers is not None:    # otherwise keep the previous ones
+        LATEST["movers"] = movers
+    movers = LATEST.get("movers", [])
     for code in page_langs(lang):
         if code != "en":
-            translate_items(items, code)
-    LATEST["page"] = render(items, errors, lang)
+            translate_items(items + [it for m in movers for it in m["news"]], code)
+    LATEST["page"] = render(items, errors, lang, movers=movers)
     OUTPUT.write_text(LATEST["page"], encoding="utf-8")
-    print(f"{datetime.now():%H:%M:%S}  {len(items)} headlines -> {OUTPUT}")
+    print(f"{datetime.now():%H:%M:%S}  {len(items)} headlines, {len(movers)} rising stocks -> {OUTPUT}")
     for source, error in errors:
         print(f"   ! {source}: {error}")
 
