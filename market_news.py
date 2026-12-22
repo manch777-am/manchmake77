@@ -460,16 +460,22 @@ input:focus-visible+.f{outline:2px solid var(--hot);border-radius:4px}
 .oth{display:flex;gap:2px 16px;flex-wrap:wrap}.chip{color:var(--ink);padding:5px 0;text-decoration:underline;text-decoration-color:var(--line);text-underline-offset:4px}.chip:hover{text-decoration-color:var(--ink)}
 .news{list-style:none;margin:0;padding:0}
 .day{font-size:15px;font-weight:700;color:var(--hot);padding:28px 0 10px;border-bottom:2px solid var(--green)}
-.item{display:grid;grid-template-columns:60px minmax(0,1fr);padding:14px 0;border-bottom:1px solid var(--line)}
+.item{display:grid;grid-template-columns:36px 56px minmax(0,1fr);padding:14px 0;border-bottom:1px solid var(--line)}
 .t{color:var(--mut);font-size:13px;line-height:24px;font-variant-numeric:tabular-nums}
 .item a{line-height:24px;font-weight:500;display:block}.item a:hover{color:var(--hot);text-decoration:underline;text-decoration-color:var(--green);text-decoration-thickness:2px;text-underline-offset:3px}.item a:visited{color:var(--mut)}
 .orig{display:none}
+.dot{width:40px;height:44px;margin:-10px 0 -10px -10px;padding:0;display:grid;place-items:center}
+.dot::before{content:'';width:18px;height:18px;border:2px solid #b4c4b6;border-radius:50%}
+.dot:hover::before{border-color:var(--hot)}
+.dot[aria-pressed=true]::before{background:var(--green);border-color:var(--green);box-shadow:inset 0 0 0 3px #fff}
+#v{gap:7px}#v:hover,#all:hover{color:var(--ink)}#v[aria-pressed=true]{color:var(--ink);font-weight:600;background:var(--green)}
+#fav .t{white-space:pre-line}#fav .item:first-child{border-top:2px solid var(--green)}#fav{padding-top:18px}
 .meta{display:flex;flex-wrap:wrap;gap:4px 10px;align-items:center;margin-top:4px;font-size:13px;color:var(--mut)}
 .tk,.mc{color:var(--hot);background:var(--pale);border-radius:6px;padding:1px 8px;font-weight:600}
-#none{padding:36px 0;color:var(--mut)}
+#none,.nofav{padding:36px 0;color:var(--mut)}
 .err{padding-top:20px;color:var(--mut);font-size:13px}.err summary{cursor:pointer}
 .sub{padding:28px 0 40px;color:var(--mut);font-size:13px}
-@media(max-width:560px){.item{grid-template-columns:50px minmax(0,1fr)}h1{margin-top:24px;font-size:24px}}
+@media(max-width:560px){.item{grid-template-columns:34px 46px minmax(0,1fr)}h1{margin-top:24px;font-size:24px}}
 """
 
 
@@ -480,7 +486,8 @@ UI = {
            "ph": "Company or number (e.g. Xunce, 3317, NVDA)", "watch": "My companies",
            "macro": "Fed & macro", "minor": "Hide minor news",
            "badge": "Fed & macro", "failed": "Feeds that failed",
-           "go": "Search", "wait": "Searching...", "back": "All news", "today": "Today", "yday": "Yesterday",
+           "go": "Search", "wait": "Searching...", "back": "All news", "today": "Today", "fav": "Favorites", "mark": "Add to favorites",
+           "nofav": "Nothing here yet. Press the circle next to a headline to keep it here.", "yday": "Yesterday",
            "others": "Other matches:", "none": "No news found.",
            "hint": "Not in the current list. Press Search to look for this company's news."},
     "ru": {"name": "Русский", "title": "Новости рынка США", "updated": "Обновлено",
@@ -488,7 +495,8 @@ UI = {
            "ph": "Компания или номер (например: Xunce, 3317, NVDA)", "watch": "Мои компании",
            "macro": "ФРС и макро", "minor": "Без мелких новостей",
            "badge": "ФРС и макро", "failed": "Не загрузились источники",
-           "go": "Найти", "wait": "Ищу...", "back": "Все новости", "today": "Сегодня", "yday": "Вчера",
+           "go": "Найти", "wait": "Ищу...", "back": "Все новости", "today": "Сегодня", "fav": "Избранное", "mark": "Добавить в избранное",
+           "nofav": "Пока пусто. Нажмите кружок рядом с новостью, и она появится здесь.", "yday": "Вчера",
            "others": "Другие совпадения:", "none": "Новостей не найдено.",
            "hint": "В текущем списке нет. Нажмите «Найти», чтобы найти новости этой компании."},
     "hy": {"name": "Հայերեն", "title": "ԱՄՆ շուկայի նորություններ", "updated": "Թարմացվել է",
@@ -496,7 +504,8 @@ UI = {
            "ph": "Ընկերություն կամ համար (օր.՝ Xunce, 3317, NVDA)", "watch": "Իմ ընկերությունները",
            "macro": "Fed և մակրո", "minor": "Առանց մանր նորությունների",
            "badge": "Fed և մակրո", "failed": "Չբեռնված աղբյուրներ",
-           "go": "Գտնել", "wait": "Փնտրում եմ...", "back": "Բոլոր նորությունները", "today": "Այսօր", "yday": "Երեկ",
+           "go": "Գտնել", "wait": "Փնտրում եմ...", "back": "Բոլոր նորությունները", "today": "Այսօր", "fav": "Ընտրվածներ", "mark": "Ավելացնել ընտրվածներին",
+           "nofav": "Դեռ դատարկ է։ Սեղմիր նորության դիմացի կլորակը, և այն կհայտնվի այստեղ։", "yday": "Երեկ",
            "others": "Այլ համընկնումներ՝", "none": "Նորություն չգտնվեց։",
            "hint": "Այս ցուցակում չկա։ Սեղմիր «Գտնել»՝ այդ ընկերության նորությունները փնտրելու համար։"},
 }
@@ -580,14 +589,19 @@ def render(items, errors, lang=None, search=None, typed=""):
 <form id="s"><input id="q" type="search" maxlength="80" autocomplete="off" value="{html.escape(typed, quote=True)}" placeholder="{ui["ph"]}" aria-label="{ui["ph"]}"><button id="go" data-i="go">{ui["go"]}</button></form>
 </div></header>
 <main class="in">
-<div class="bar"{" hidden" if search else ""}>
-<label><input id="w" type="checkbox"><span class="f"><span data-i="watch">{ui["watch"]}</span></span></label>
-<label><input id="m" type="checkbox"><span class="f"><span data-i="macro">{ui["macro"]}</span></span></label>
-<label><input id="n" type="checkbox"><span class="f"><span data-i="minor">{ui["minor"]}</span></span></label>
+<div class="bar">
+<button type="button" id="v" class="f" aria-pressed="false"><span data-i="fav">{ui["fav"]}</span><b id="vn"></b></button>
+<button type="button" id="all" class="f" data-i="back" hidden>{ui["back"]}</button>
+<label{" hidden" if search else ""}><input id="w" type="checkbox"><span class="f"><span data-i="watch">{ui["watch"]}</span></span></label>
+<label{" hidden" if search else ""}><input id="m" type="checkbox"><span class="f"><span data-i="macro">{ui["macro"]}</span></span></label>
+<label{" hidden" if search else ""}><input id="n" type="checkbox"><span class="f"><span data-i="minor">{ui["minor"]}</span></span></label>
 </div>
+<div id="feed">
 {header}
 <ul class="news" id="list">{''.join(rows)}</ul>
 <div id="none" data-i="{empty}" hidden>{ui[empty]}</div>
+</div>
+<ul class="news" id="fav" hidden></ul>
 {err_block}
 <div class="sub"><span data-i="updated">{ui["updated"]}</span> <span{stamp(datetime.now(timezone.utc))} data-full>{updated}</span> &middot; {len(items)} <span data-i="count">{ui["count"]}</span> &middot; <span data-i="refresh">{ui["refresh"]}</span></div>
 </main>
@@ -628,12 +642,60 @@ function f(){{
   none.hidden=!s||li.some(e=>e.style.display!=='none');
   try{{sessionStorage.setItem('q',q.value);[w,m,n].forEach(c=>localStorage.setItem('mn_'+c.id,c.checked?'1':'0'))}}catch(e){{}}
 }}
+q.addEventListener('input',()=>{{if(favOn&&!SEARCH)showFavs(false)}});
 q.oninput=w.onchange=m.onchange=n.onchange=f;f();
 document.querySelectorAll('[data-ts]').forEach(e=>{{
   const d=new Date(+e.dataset.ts),p=x=>String(x).padStart(2,'0');
   const day=p(d.getDate())+'.'+p(d.getMonth()+1),hm=p(d.getHours())+':'+p(d.getMinutes()),y=d.getFullYear();
   e.textContent='full' in e.dataset?day+'.'+y+' '+hm:hm;
 }});
+// favorites: kept in this browser, with the headline itself, so they stay after the news leaves the feed
+const favBtn=document.getElementById('v'),favList=document.getElementById('fav'),feed=document.getElementById('feed');
+let favOn=false,favs={{}};
+function loadFavs(){{try{{favs=JSON.parse(localStorage.getItem('mn_favs'))||{{}}}}catch(e){{}}}}
+function saveFavs(){{try{{localStorage.setItem('mn_favs',JSON.stringify(favs))}}catch(e){{}}}}
+function dot(item){{
+  const b=document.createElement('button');b.type='button';b.className='dot';b._u=item.u;
+  b.onclick=()=>{{loadFavs();if(favs[item.u])delete favs[item.u];else favs[item.u]=item;saveFavs();paintDots()}};
+  return b;
+}}
+function paintDots(){{
+  const t=UI[document.documentElement.lang],n=Object.keys(favs).length;
+  document.querySelectorAll('.dot').forEach(b=>{{b.setAttribute('aria-pressed',!!favs[b._u]);b.setAttribute('aria-label',t.mark);b.title=t.mark}});
+  document.getElementById('vn').textContent=n||'';
+}}
+function drawFavs(){{
+  const l=document.documentElement.lang,p=x=>String(x).padStart(2,'0');
+  const all=Object.values(favs).filter(x=>/^https?:/.test(x.u)).sort((a,b)=>b.d-a.d);
+  favList.replaceChildren(...all.map(x=>{{
+    const r=document.createElement('li'),mk=(tag,cls,text)=>{{const e=document.createElement(tag);e.className=cls;e.textContent=text;return e}};
+    r.className='item';
+    const d=new Date(x.d),a=mk('a','',(x.t||{{}})[l]||x.e),box=document.createElement('div'),meta=mk('div','meta','');
+    a.href=x.u;a.target='_blank';a.rel='noopener';if(a.textContent!==x.e)a.title=x.e;
+    meta.append(mk('span','s',x.s));box.append(a,meta);
+    r.append(dot(x),mk('span','t',x.d?p(d.getDate())+'.'+p(d.getMonth()+1)+'\\n'+p(d.getHours())+':'+p(d.getMinutes()):''),box);
+    return r;
+  }}));
+  if(!all.length){{const e=document.createElement('li');e.className='nofav';e.textContent=UI[l].nofav;favList.append(e)}}
+  paintDots();
+}}
+function showFavs(on){{
+  favOn=on;favBtn.setAttribute('aria-pressed',on);favList.hidden=!on;feed.hidden=on;document.getElementById('all').hidden=!on||SEARCH;
+  document.querySelectorAll('.bar label').forEach(e=>e.hidden=on||SEARCH);
+  try{{on?sessionStorage.setItem('mn_fav','1'):sessionStorage.removeItem('mn_fav')}}catch(e){{}}
+  if(on)drawFavs();
+}}
+loadFavs();
+li.forEach(e=>{{
+  const a=e.querySelector('a'),o=e.querySelector('.orig'),x={{u:a.href,e:o?o.textContent:a.textContent,t:{{}},s:e.querySelector('.s').textContent,d:+e.querySelector('.t').dataset.ts||0}};
+  for(const n of a.getAttributeNames())if(n.startsWith('data-t-'))x.t[n.slice(7)]=a.getAttribute(n);
+  if(favs[x.u])favs[x.u].t={{...favs[x.u].t,...x.t}};  // a translation that arrived later
+  e.prepend(dot(x));
+}});
+if(li.some(e=>favs[e.querySelector('a').href]))saveFavs();
+favBtn.onclick=()=>showFavs(!favOn);document.getElementById('all').onclick=()=>showFavs(false);
+document.querySelectorAll('.brand,.back').forEach(a=>a.addEventListener('click',()=>showFavs(false)));
+addEventListener('storage',e=>{{if(e.key==='mn_favs'){{loadFavs();favOn?drawFavs():paintDots()}}}});
 // language switch: the page holds both the translated and the original headlines
 const UI={ui_json},btns=[...document.querySelectorAll('.lang button')];
 li.forEach(e=>{{const a=e.querySelector('a'),o=e.querySelector('.orig');e._h=[a,o,o?o.textContent:a.textContent]}});
@@ -642,12 +704,13 @@ function setLang(l){{
   document.documentElement.lang=l;document.title=t.title;q.placeholder=innerWidth<560?'Xunce, 3317, NVDA':t.ph;
   document.querySelectorAll('[data-i]').forEach(e=>{{e.textContent=t[e.dataset.i]}});
   li.forEach(e=>{{const [a,o,en]=e._h,tr=a.getAttribute('data-t-'+l);a.textContent=tr||en;a.title=tr?en:'';if(o)o.hidden=!tr}});
-  q.setAttribute('aria-label',t.ph);nameDays(l);
+  q.setAttribute('aria-label',t.ph);nameDays(l);favOn?drawFavs():paintDots();
   btns.forEach(b=>b.setAttribute('aria-pressed',b.dataset.l===l));
 }}
 let cur=document.documentElement.lang;
 try{{const s=localStorage.getItem('mn_lang');if(!SEARCH&&s&&UI[s])cur=s}}catch(e){{}}
 setLang(cur);
+try{{if(sessionStorage.getItem('mn_fav'))showFavs(true)}}catch(e){{}}
 const first=cur;
 btns.forEach(b=>b.onclick=()=>{{
   const l=b.dataset.l;
@@ -660,7 +723,7 @@ btns.forEach(b=>b.onclick=()=>{{
 const form=document.getElementById('s'),btn=document.getElementById('go');
 function go(text,l){{
   btn.disabled=true;btn.textContent=UI[cur].wait;
-  try{{sessionStorage.removeItem('q')}}catch(e){{}}
+  try{{sessionStorage.removeItem('q');sessionStorage.removeItem('mn_fav')}}catch(e){{}}
   location.href='/search?q='+encodeURIComponent(text)+'&l='+encodeURIComponent(l);
 }}
 if(location.protocol==='file:')btn.hidden=true;
