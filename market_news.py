@@ -90,8 +90,9 @@ SMALL_NEWS = [
     r"\b(?:technical analysis|price prediction|price analysis|presale|sponsored|morning minute|week ahead|"
     r"daybook|what happened in crypto|markets? daily|horoscope|recipe|gift guide|trend of the year|year in review)\b",
     r"^(?:op-?ed|commentary|analysis|factbox|explainer|exclusive interview|interview|review|state of|cnbc[’']?s|breakingviews)\b|"
-    r"\bmorning bid\b|think twice|in bearish trade|in bullish trade|\bfutures -$|charts and data|side hustle|"
+    r"\bmorning bid\b|what you need to know|traders react|think twice|in bearish trade|in bullish trade|\bfutures -$|charts and data|side hustle|"
     r"^\S+ (?:falls|climbs) \d+% in",
+    r"\b\d+ (?:[\w-]+ )?(?:stories|interviews|predictions|charts|forces|reasons|ways|takeaways|lessons)\b|^\w+ weekly:|\b20\d\d outlook\b",
     # small economies, unless the sum is in billions (checked below)
     r"^(?!.*(?:billion|trillion|\dbn)).*\b(?:Fiji|Peru|Senegal|Sri Lanka|Malaysia|Kenya|Ghana|Nigeria|Latvia|Lithuania|Estonia|"
     r"Chile|Colombia|Ecuador|Bolivia|Uruguay|Paraguay|Pakistan|Bangladesh|Nepal|Zambia|Uganda|Ethiopia|Tunisia|Morocco|"
@@ -336,6 +337,9 @@ def site_of(source):
 
 
 def is_small(title):
+    title = re.sub(r"^(?:EXCLUSIVE|BREAKING|WRAPUP \d+|UPDATE \d+)\W+", "", title)
+    if len(title.split()) < 4:
+        return True
     if SMALL_RE.search(title) or NOT_NEWS_RE.search(title):
         return True
     sums = [float(x.replace(",", "") or 0) for x in MILLIONS_RE.findall(title) if x.strip(".,")]
@@ -368,36 +372,54 @@ def collect():
         return len({site for site, w in words if len(mine & w) >= max(3, 0.5 * min(len(mine), len(w)))}) >= 3
 
     items = [it for i, it in enumerate(items) if worth_showing(it["title"]) or "crypto" in it["r"] or well_covered(i)][:MAX_ITEMS]
-    mark_big(items)
+    rate(items)
     return items, errors
 
 
 # ---------------------------------------------------------- big news
-# (how much it counts, pattern). A story is big from BIG_SCORE points; every other site
-# that reports the same story adds one point, so one headline alone is never enough.
-BIG_SCORE = 4
+# Every headline gets 1 to 5 stars: how much the event can move the market. Points come from
+# the kind of event (BIG_NEWS) and the number of sites that tell the story. How much a price has
+# already risen or fallen is not counted: a headline that only tells a price stays low.
+ALERT_STARS = 4          # a notification is sent from this many stars
 BANKS = r"(?-i:Fed|ECB|BOJ|BOE|PBOC)\b|Federal Reserve|European Central Bank|Bank of (?:Japan|England|Korea)|People[’']s Bank"
-THINGS = (r"S&P 500|Nasdaq|\bDow\b|Wall St(?:reet)?|(?:US|U\.S\.|global|Asian|European|chip|tech|bank) (?:stocks|shares)|KOSPI|Nikkei|"
-          r"Hang Seng|STOXX|\bDAX\b|FTSE|bitcoin|ether(?:eum)?|crypto|oil|crude|Brent|gold|dollar|yen|euro|yuan|Treasur\w+")
 BIG_NEWS = [
+    (4, r"\b(?-i:Fed)\b(?: \w+)? (?:cuts?|raises?|hikes?|lifts?|slashes)\b.*\brates?\b|emergency rate (?:cut|hike)"),
+    (3, r"\b(?:extends?|extension|agree\w*|signs?|collapses|ends|breaks|suspends?)\b.*\btrade (?:truce|deal|war|agreement|pact)\b|\btrade (?:truce|deal|agreement|pact)\b.*\b(?:extended|signed|collapses|ends|suspended)\b"),
+    (3, r"\bTaiwan\b.*\b(?:drills|blockade|invasion)\b|\b(?:drills|blockade|invasion)\b.*\bTaiwan\b"),
+    (2.5, r"\b(?:trial|drug)\b.*\b(?:setback|fails?|failed|failure|halted)\b|\bconfirms? (?:an? )?(?:exploit|hack|breach)\b"),
     (3, rf"(?:{BANKS}).*\b(?:cuts?|raises?|hikes?|lifts?|holds?|leaves?|keeps?|slashes)\b.*\brates?\b"),
-    (3, rf"(?:{THINGS}).*\b(?:crash\w*|plunge[sd]?|plummet\w*|tumble[sd]?|meltdown|soars?|surges?|circuit breaker|trading halt\w*)\b"),
-    (3, rf"(?:{THINGS}).*\b(?:worst|best|biggest|steepest) (?:day|week|month|drop|fall|gain|rally|loss|daily)"),
-    (2, rf"(?:{THINGS}).*\b(?:record|all-time) (?:high|low)"),
+    (3, r"\b(?:circuit breaker|trading halt\w*|market[- ]wide halt)\b"),
     (3, r"\b(?:files? for (?:bankruptcy|chapter 11)|goes bankrupt|collapses|bailout|defaults? on|emergency (?:rate|meeting|loan))\b"),
     (3, r"\b(?:declares? war|invades?|invasion of|nuclear (?:strike|weapon)|state of emergency|martial law|assassinat\w+)\b"),
-    (2, r"\b(?:ceasefire|peace deal|airstrikes?|strikes? (?:on )?(?:Iran|Israel|Taiwan|Russia|Ukraine)|blockade|closes? .*Strait)\b"),
+    (3, r"\b(?:strikes?|attacks?|bombs?|invades?|blockades?|hits?|closes?)\b.*\b(?:Iran|Israel|Taiwan|Hormuz|Saudi|Gulf|NATO)\b|"
+        r"\b(?:Iran|Israel|China|Russia)\b.*\b(?:strikes|attacks|bombs|blockades?|closes)\b.*\b(?:Iran|Israel|Taiwan|Hormuz|Saudi|Gulf|NATO|U\.?S\.?)\b"),
+    (1.5, r"\b(?:ceasefire|peace deal|airstrikes?|missiles?|blockade)\b"),
+    (2, r"\b(?:bill|curbs?|ban|bans|restrict\w*|retaliat\w+)\b.*\b(?:chips?|exports?|rare earths?)\b|"
+        r"\b(?:chips?|exports?|rare earths?)\b.*\b(?:bill|curbs?|ban|bans|restrict\w*|retaliat\w+)\b"),
+    (3, r"\b(?:signs?|signed|imposes?|imposed|vetoes)\b.*\b(?:tariffs?|sanctions?|(?:chip|export)\w*(?: \w+)? (?:bill|curbs|ban|controls))\b"),
+    (3, r"\b(?:CEO|chief executive|Fed chair\w*)\b.*\b(?:ousted|fired|dies|arrested)\b"),
+    (1.5, r"\b(?:to buy|buys|acquires?|to acquire|merger?|takeover|buyout)\b.*\b(?:billion|bn)\b|\bshort[- ]seller\b|\b(?:de)?list(?:s|ed|ing)\b.*\b(?:S&P 500|Nasdaq|Coinbase|Binance)\b"),
     (2, r"\b(?:impose[sd]?|announce[sd]?|approve[sd]?|signs?|passe[sd]|lifts?|bans?|halts?|sends?)\b.*\b(?:tariffs?|sanctions?|export|curbs|chip bill|shutdown)\b"),
     (2, r"\b(?:tariffs?|sanctions?|export (?:curbs|controls?|ban)|chip (?:bill|curbs))\b.*\b(?:approved|passed|signed|imposed|take effect|vetoe[sd])\b"),
     (2, r"\b(?:CEO|chief executive|chairman|Fed chair\w*)\b.*\b(?:resigns?|steps? down|ousted|fired|dies|arrested|charged)\b"),
-    (2, r"\b(?:Moody[’']?s|Fitch|S&P(?! 500))\b.*\b(?:cuts|downgrades|strips)\b|\b(?:cut|downgraded|stripped)\b.* by (?:Moody|Fitch|S&P)"),
+    (2, r"\b(?:Moody[’']?s|Fitch|S&P(?! 500))\b.*\b(?:cuts|downgrades|strips)\b.*\b(?:rating|to junk)\b|\b(?:cut|downgraded|stripped)\b.* by (?:Moody|Fitch|S&P)"),
     (2, r"\b(?:inflation|CPI|payrolls|jobless|unemployment|GDP)\b.*\b(?:surges?|jumps?|soars?|unexpectedly|hottest|highest|slumps?|shrinks?|contracts?)\b"),
-    (3, r"\b(?:hacked|hack|exploit\w*|stolen|drained)\b.*(?:\$\d{3}|\bbillion)|\$(?:\d{3}[\d.,]*\s?(?:million|M)|[\d.,]+\s?(?:billion|B))\b.*\b(?:hack|exploit|stolen|drained)\b"),
+    (3, r"\b(?:hacked|hack|exploit\w*|stolen|drained)\b.*(?:\$\d{2,}[\d.,]*\s?(?:million|M)\b|\bbillion)|\$(?:\d{3}[\d.,]*\s?(?:million|M)|[\d.,]+\s?(?:billion|B))\b.*\b(?:hack|exploit|stolen|drained)\b"),
     (2, r"\bhalts? (?:withdrawals|trading)\b"),
+    (1.5, r"\b(?:FDA|regulators?|SEC)\b.*\b(?:approves?|rejects?|clears?|blocks?|charges|sues)\b|\b(?:wins?|gets?) .*\bapproval\b"),
+    (1.5, r"\b(?:raises?|cuts?|lowers?|slashes|trims?|hikes?|lifts?|withdraws)\b.*\b(?:guidance|outlook|forecast)\b|profit warning"),
+    (1.5, r"\b(?:beats?|misses|tops?)\b.*\b(?:estimates|expectations|earnings|revenue)\b"),
+    (1.5, r"\b(?:lawsuit|sue[sd]|antitrust|fraud (?:charges|case|probe)|probe|indict\w+|recall\w*|data breach|cyberattack)\b"),
+    (1.5, r"\b(?:lay ?offs?|to cut|cuts?|cutting) .*\bjobs?\b|\b[\d,]+ jobs\b|\bstrike\b.*\bworkers\b"),
+    (1.5, r"\b(?:tankers?|pipeline|refinery|OPEC\+?)\b.*\b(?:hit|attack\w*|halts?|cuts?|raises?|output)\b"),
 ]
 BIG_RES = [(points, re.compile(pattern, re.I)) for points, pattern in BIG_NEWS]
-MAYBE_RE = re.compile(r"\b(?:may|might|could|would|likely|poised|expect\w*|set to|ahead of|await\w*|bets?|eyes|risks?|"
-                      r"forecasts?|predicts?|outlook|analysts?|analysis|factbox|if|since|despite|even after|year of)\b", re.I)
+MAYBE_RE = re.compile(r"\b(?:may|might|could|would|likely|poised|expect\w*|set (?:to|for)|heads? for|on track|ahead of|await\w*|"
+                      r"bets?|eyes|at risk|fears?|forecasts?|predicts?|outlook for|analysts?|analysis|if|since|despite|even after)\b", re.I)
+# looks back at a month or a year, or tells a story: nothing new happened
+RECAP_RE = re.compile(r"\b(?:in (?:20\d\d|January|February|March|April|May|June|July|August|September|October|November|December)|"
+                      r"(?:annual|yearly) (?:gain|loss|drop|rise)|years? (?:later|ago|of)|went from|the year|inside|meet the|lessons?|"
+                      r"inflows?|outflows?)\b", re.I)
 DEAL_RE = re.compile(r"\b(?:to buy|buys|acquires?|to acquire|merger?|takeover|buyout|deal)\b", re.I)
 BILLIONS_RE = re.compile(r"[$\u20ac\u00a3]\s?([\d.]+)\s?(?:billion|bn|B)\b")
 STOP = set("""after amid from with that this over into more than says said will have been were their about first year
@@ -410,46 +432,63 @@ def points_of(title):
     sums = [float(x) for x in BILLIONS_RE.findall(title) if x.strip(".")]
     if sums and max(sums) >= 10 and DEAL_RE.search(title):
         score = max(score, 3)
-    percents = [float(x) for x in re.findall(r"(\d+(?:\.\d+)?)%", title)]
-    if percents and (RISE_RE.search(title) or FALL_RE.search(title)):
-        top = max(percents)
-        if top >= 5 and re.match(rf"(?:\W*\w+\W+){{0,3}}(?:{THINGS})", title, re.I) or top >= 10 and symbols_of({"title": title}):
-            score = max(score, 3)
-    return score - 2 if MAYBE_RE.search(title) else score
+    if RECAP_RE.search(title):
+        return min(score, 0.5)
+    return max(score - 1.5, 0.5) if score and MAYBE_RE.search(title) else score
 
 
 def words_of(title):
     return {w[:5] for w in re.findall(r"[a-z]{3,}", title.lower()) if len(w) > 3 and w not in STOP}
 
 
-def mark_big(items):
-    """Sets it["big"] for the first headline of every big story and adds the story to ALERTS."""
-    fresh = [it for it in items if datetime.now(timezone.utc) - it["date"] < timedelta(hours=30)]
-    words = [words_of(it["title"]) for it in fresh]
+NAMED_RE = re.compile(r"[$\u20ac\u00a3]\s?[\d.,]+\s?(?:billion|bn|B|trillion|tn)\b")
+
+
+def base_points(it):
+    """Points of one headline by itself."""
+    title = it["title"]
+    points = points_of(title)
+    symbols = symbols_of(it)
+    if not points and (symbols or MACRO_RE.search(title) or NAMED_RE.search(title)):
+        points = 0.5
+    return points
+
+
+def to_stars(points):
+    return 5 if points >= 4 else 4 if points >= 3 else 3 if points >= 1.5 else 2 if points >= 0.5 else 1
+
+
+def rate(items):
+    """Sets it["stars"] and adds the stories with ALERT_STARS or more to ALERTS, each story once."""
+    words = [words_of(it["title"]) for it in items]
+    own = [base_points(it) for it in items]
     used = set()
-    order = sorted(range(len(fresh)), key=lambda i: points_of(fresh[i]["title"]), reverse=True)
-    for i in order:
-        score = points_of(fresh[i]["title"])
-        if score < 2:
-            break
+    for it, points in zip(items, own):
+        it["stars"] = to_stars(points)
+    for i in sorted(range(len(items)), key=lambda i: own[i], reverse=True):
         if i in used:
             continue
-        same = [j for j in range(len(fresh)) if j != i and j not in used
-                and abs((fresh[j]["date"] - fresh[i]["date"]).total_seconds()) < 12 * 3600
+        same = [j for j in range(len(items)) if j != i and j not in used
+                and abs((items[j]["date"] - items[i]["date"]).total_seconds()) < 12 * 3600
                 and len(words[i] & words[j]) >= max(3, 0.4 * min(len(words[i]), len(words[j])))]
-        others = {fresh[j]["source"] for j in same} - {fresh[i]["source"]}
+        others = {items[j]["source"] for j in same} - {items[i]["source"]}
         used.update([i, *same])
-        if not others or score + len(others) < BIG_SCORE:
+        stars = to_stars(own[i] + 0.5 * min(len(others), 4))
+        items[i]["stars"] = stars
+        for j in same:  # the other headlines of the story: nearly as important
+            items[j]["stars"] = max(items[j]["stars"], min(stars - 1, items[j]["stars"] + 1))
+        if stars < ALERT_STARS or datetime.now(timezone.utc) - items[i]["date"] > timedelta(hours=30):
             continue
-        fresh[i]["big"] = True
-        titles = {fresh[j]["title"] for j in [i, *same]}
+        titles = {items[j]["title"] for j in [i, *same]}
         known = next((a for a in ALERTS if a["titles"] & titles
                       or len(a["words"] & words[i]) >= max(3, 0.4 * min(len(a["words"]), len(words[i])))), None)
         if known:
             known["titles"] |= titles
+            known["stars"] = max(known["stars"], stars)
         else:
-            ALERTS.insert(0, {"id": f"{zlib.crc32(fresh[i]['title'].encode()):x}", "titles": titles,
-                              "words": words[i], "item": fresh[i], "sites": sorted({fresh[i]["source"]} | others)})
+            ALERTS.insert(0, {"id": f"{zlib.crc32(items[i]['title'].encode()):x}", "titles": titles, "stars": stars,
+                              "words": words[i], "item": items[i], "sites": sorted({items[i]["source"]} | others)})
+    ALERTS.sort(key=lambda a: a["item"]["date"], reverse=True)
     del ALERTS[30:]
 
 
@@ -991,15 +1030,16 @@ form:focus-within{border-color:var(--hot)}
 .dot:hover::before{border-color:var(--hot)}
 .dot[aria-pressed=true]::before{background:var(--green);border-color:var(--green);box-shadow:inset 0 0 0 3px #fff}
 #v{gap:7px}.tabs .f{color:var(--ink);font-size:15px;font-weight:600}.tabs .f:hover{background:var(--pale)}.tabs .f[aria-pressed=true]{background:var(--green)}.menu{position:relative}
-#lands{gap:9px}#lands::after{content:'';width:7px;height:7px;border:solid currentColor;border-width:0 2px 2px 0;transform:translateY(-2px) rotate(45deg)}
-#lands[aria-expanded=true]::after{transform:translateY(2px) rotate(225deg)}
-#landlist{position:absolute;z-index:5;top:calc(100% + 6px);right:0;min-width:max(100%,190px);padding:6px;background:var(--bg);border:1px solid #c3d2c3;border-radius:12px;box-shadow:0 10px 28px rgba(20,50,30,.14)}
-#landlist .f{width:100%;min-height:44px}
-@media(min-width:561px){#landlist{right:auto;left:0}}
+#lands,#stars{gap:9px}#lands::after,#stars::after{content:'';width:7px;height:7px;border:solid currentColor;border-width:0 2px 2px 0;transform:translateY(-2px) rotate(45deg)}
+#lands[aria-expanded=true]::after,#stars[aria-expanded=true]::after{transform:translateY(2px) rotate(225deg)}
+#landlist,#starlist{position:absolute;z-index:5;top:calc(100% + 6px);right:0;min-width:max(100%,190px);padding:6px;background:var(--bg);border:1px solid #c3d2c3;border-radius:12px;box-shadow:0 10px 28px rgba(20,50,30,.14)}
+#landlist .f,#starlist .f{width:100%;min-height:44px}
+@media(min-width:561px){#landlist,#starlist{right:auto;left:0}}
 #fav .t,#mov .t{white-space:pre-line}#fav{margin-top:18px;border-top:2px solid var(--green)}
 .meta{display:flex;flex-wrap:wrap;gap:4px 10px;align-items:center;margin-top:4px;font-size:13px;color:var(--mut)}
-.big{color:var(--ink);background:var(--green);border-radius:6px;padding:1px 8px;font-weight:700}
-#say{position:fixed;z-index:9;left:50%;bottom:max(20px,env(safe-area-inset-bottom));transform:translateX(-50%);width:max-content;max-width:min(92vw,460px);padding:14px 18px;background:var(--bg);border:2px solid var(--green);border-radius:12px;box-shadow:0 10px 28px rgba(20,50,30,.18);font-size:15px;cursor:pointer}#say a{font-weight:600}
+.st{color:#8fae84;letter-spacing:1px;font-size:14px;line-height:1.4;white-space:nowrap}.st i{color:#dfe6dc;font-style:normal}.st.hot{color:#3f8f2b}
+#starlist .st{font-size:16px}#starlist .f{white-space:nowrap;text-align:left}#starlist .f[aria-pressed=true] .st{color:var(--ink)}
+#say{position:fixed;z-index:9;left:50%;bottom:max(20px,env(safe-area-inset-bottom));transform:translateX(-50%);width:max-content;max-width:min(92vw,460px);padding:14px 18px;background:var(--bg);border:2px solid var(--green);border-radius:12px;box-shadow:0 10px 28px rgba(20,50,30,.18);font-size:15px;cursor:pointer}#say{white-space:pre-line}#say a{font-weight:600}
 .tk,.mc{color:var(--hot);background:var(--pale);border-radius:6px;padding:1px 8px;font-weight:600}
 .intro{color:var(--mut);font-size:14px;margin:20px 0 0}
 .mv{display:flex;flex-direction:column;padding:26px 0 6px;border-bottom:2px solid var(--green)}.mv .item:last-child{border:0}
@@ -1020,7 +1060,7 @@ form:focus-within{border-color:var(--hot)}
 # Page texts. The page has a switch between the translation language and English.
 UI = {
     "en": {"name": "English", "title": "Market News", "all": "All", "crypto": "Crypto", "mov": "Screener", "movintro": "Stocks and crypto that rose more than 3% in a day and had news. The line turns green at the most likely news.",
-           "othersites": "The 9 chosen sites have no news about this company, so these are from other sites.", "big": "Important", "bell": "Notifications", "bellon": "Notifications are on. Important news will appear here while the site is open in the browser.", "belloff": "Notifications are off.", "bellno": "The browser blocks notifications for this site. Allow them in the browser settings. Until then important news will appear on the page itself.", "loadmov": "Loading the prices, this takes about a minute...", "nomov": "No such news right now.", "since": "since the news", "close": "previous close", "ago": "24 hours ago", "h24": "24 h", "lands": "Countries", "us": "USA", "cn": "China", "kr": "Korea",
+           "othersites": "The 9 chosen sites have no news about this company, so these are from other sites.", "stars": "Stars", "starsall": "All news", "nostars": "No news with this many stars now.", "bell": "Notifications", "bellon": "Notifications are on. News with 4 and 5 stars will appear here while the site is open in the browser.", "belloff": "Notifications are off.", "bellno": "The browser blocks notifications for this site. Allow them in the browser settings. Until then important news will appear on the page itself.", "loadmov": "Loading the prices, this takes about a minute...", "nomov": "No such news right now.", "since": "since the news", "close": "previous close", "ago": "24 hours ago", "h24": "24 h", "lands": "Countries", "us": "USA", "cn": "China", "kr": "Korea",
            "eu": "Europe", "updated": "Updated",
            "count": "headlines", "refresh": "page refreshes every 5 min",
            "ph": "Company or number (e.g. Xunce, 3317, NVDA)", "badge": "Fed & macro", "failed": "Feeds that failed",
@@ -1029,7 +1069,7 @@ UI = {
            "others": "Other matches:", "none": "No news found.",
            "hint": "Not in the current list. Press Search to look for this company's news."},
     "ru": {"name": "Русский", "title": "Новости рынков", "all": "Все", "crypto": "Крипто", "mov": "Скринер", "movintro": "Акции и криптовалюты, которые выросли за день больше чем на 3% и по которым вышли новости. Линия становится зелёной с самой вероятной новости.",
-           "othersites": "На 9 выбранных сайтах нет новостей об этой компании, поэтому показаны другие источники.", "big": "Важно", "bell": "Уведомления", "bellon": "Уведомления включены. Важные новости будут приходить, пока сайт открыт в браузере.", "belloff": "Уведомления выключены.", "bellno": "Браузер блокирует уведомления для этого сайта. Разрешите их в настройках браузера. А пока важные новости будут появляться на самой странице.", "loadmov": "Цены загружаются, это займёт около минуты...", "nomov": "Сейчас таких новостей нет.", "since": "после новости", "close": "прошлое закрытие", "ago": "24 часа назад", "h24": "24 ч", "lands": "Страны", "us": "США", "cn": "Китай", "kr": "Корея",
+           "othersites": "На 9 выбранных сайтах нет новостей об этой компании, поэтому показаны другие источники.", "stars": "Звёзды", "starsall": "Все новости", "nostars": "Сейчас нет новостей с таким числом звёзд.", "bell": "Уведомления", "bellon": "Уведомления включены. Новости с 4 и 5 звёздами будут приходить, пока сайт открыт в браузере.", "belloff": "Уведомления выключены.", "bellno": "Браузер блокирует уведомления для этого сайта. Разрешите их в настройках браузера. А пока важные новости будут появляться на самой странице.", "loadmov": "Цены загружаются, это займёт около минуты...", "nomov": "Сейчас таких новостей нет.", "since": "после новости", "close": "прошлое закрытие", "ago": "24 часа назад", "h24": "24 ч", "lands": "Страны", "us": "США", "cn": "Китай", "kr": "Корея",
            "eu": "Европа", "updated": "Обновлено",
            "count": "новостей", "refresh": "страница обновляется каждые 5 мин",
            "ph": "Компания или номер (например: Xunce, 3317, NVDA)", "badge": "ФРС и макро", "failed": "Не загрузились источники",
@@ -1038,7 +1078,7 @@ UI = {
            "others": "Другие совпадения:", "none": "Новостей не найдено.",
            "hint": "В текущем списке нет. Нажмите «Найти», чтобы найти новости этой компании."},
     "hy": {"name": "Հայերեն", "title": "Շուկայի նորություններ", "all": "Բոլորը", "crypto": "Կրիպտո", "mov": "Սքրիներ", "movintro": "Բաժնետոմսեր և կրիպտո, որոնք մեկ օրում աճել են 3%-ից ավելի և նորություն ունեն։ Գիծը կանաչում է ամենահավանական նորության պահից։",
-           "othersites": "Ընտրված 9 կայքում այս ընկերության մասին նորություն չկա, դրա համար ցույց ենք տալիս այլ աղբյուրներից։", "big": "Կարևոր", "bell": "Ծանուցումներ", "bellon": "Ծանուցումները միացված են։ Կարևոր նորությունները կգան, քանի դեռ կայքը բաց է բրաուզերում։", "belloff": "Ծանուցումներն անջատված են։", "bellno": "Բրաուզերն արգելում է այս կայքի ծանուցումները։ Թույլատրիր դրանք բրաուզերի կարգավորումներում։ Մինչ այդ կարևոր նորությունները կհայտնվեն հենց էջի վրա։", "loadmov": "Գները բեռնվում են, մոտ մեկ րոպե սպասիր...", "nomov": "Հիմա այդպիսի նորություն չկա։", "since": "նորությունից հետո", "close": "նախորդ փակումը", "ago": "24 ժամ առաջ", "h24": "24 ժամ", "lands": "Երկրներ", "us": "ԱՄՆ", "cn": "Չինաստան",
+           "othersites": "Ընտրված 9 կայքում այս ընկերության մասին նորություն չկա, դրա համար ցույց ենք տալիս այլ աղբյուրներից։", "stars": "Աստղեր", "starsall": "Բոլոր նորությունները", "nostars": "Հիմա այսքան աստղով նորություն չկա։", "bell": "Ծանուցումներ", "bellon": "Ծանուցումները միացված են։ 4 և 5 աստղանի նորությունները կգան, քանի դեռ կայքը բաց է բրաուզերում։", "belloff": "Ծանուցումներն անջատված են։", "bellno": "Բրաուզերն արգելում է այս կայքի ծանուցումները։ Թույլատրիր դրանք բրաուզերի կարգավորումներում։ Մինչ այդ կարևոր նորությունները կհայտնվեն հենց էջի վրա։", "loadmov": "Գները բեռնվում են, մոտ մեկ րոպե սպասիր...", "nomov": "Հիմա այդպիսի նորություն չկա։", "since": "նորությունից հետո", "close": "նախորդ փակումը", "ago": "24 ժամ առաջ", "h24": "24 ժամ", "lands": "Երկրներ", "us": "ԱՄՆ", "cn": "Չինաստան",
            "kr": "Կորեա", "eu": "Եվրոպա", "updated": "Թարմացվել է",
            "count": "նորություն", "refresh": "էջը թարմանում է 5 րոպեն մեկ",
            "ph": "Ընկերություն կամ համար (օր.՝ Xunce, 3317, NVDA)", "badge": "Fed և մակրո", "failed": "Չբեռնված աղբյուրներ",
@@ -1087,8 +1127,9 @@ CURRENCY = {"USD": "$", "EUR": "\u20ac", "GBP": "\u00a3", "KRW": "\u20a9", "HKD"
 def news_row(it, lang, ui, places="", extra=""):
     hits, macro = classify(it["title"])
     badges = "".join(f'<span class="tk">{html.escape(t)}</span>' for t in hits)
-    if it.get("big") and not extra:
-        badges = '<span class="big" data-i="big">' + ui["big"] + "</span>" + badges
+    n = it.get("stars", 0)
+    stars = (f'<span class="st{" hot" if n >= ALERT_STARS else ""}" role="img" aria-label="{n} / 5" title="{n} / 5">'
+             f'{"★" * n}<i>{"★" * (5 - n)}</i></span>') if n else ""
     if macro:
         badges += '<span class="mc" data-i="badge">' + ui["badge"] + "</span>"
     trs = {c: v for c, v in it.get("tr", {}).items() if v and v != it["title"]}
@@ -1097,10 +1138,10 @@ def news_row(it, lang, ui, places="", extra=""):
                     for c, v in trs.items())
     hidden = " hidden" if shown == it["title"] else ""
     orig = f'<div class="orig"{hidden}>{html.escape(it["title"])}</div>' if trs else ""
-    return (f'<li class="item" data-r="{" ".join(sorted(it.get("r", ())))}">'
+    return (f'<li class="item" data-n="{n}" data-r="{" ".join(sorted(it.get("r", ())))}">'
             f'<span class="t"{stamp(it["date"])}{" data-day" if extra else ""}>{show_date(it["date"])}</span><div>'
             f'<a href="{html.escape(it["link"], quote=True)}" target="_blank" rel="noopener"{attrs}>'
-            f'{html.escape(shown)}</a>{orig}<div class="meta">{extra if extra else ""}'
+            f'{html.escape(shown)}</a>{orig}<div class="meta">{stars}{extra if extra else ""}'
             f'<span class="s">{html.escape(it["source"])}</span>{places}{badges if not extra else ""}</div></div></li>')
 
 
@@ -1150,6 +1191,11 @@ def render(items, errors, lang=None, search=None, typed="", movers=(), loading=F
     err = "".join(f"<li>{html.escape(s)}: {html.escape(e)}</li>" for s, e in errors)
     err_block = f'<details class="err"><summary><span data-i="failed">{ui["failed"]}</span> ({len(errors)})</summary><ul>{err}</ul></details>' if errors else ""
     header = search_header(search, typed, lang, ui) if search else ""
+    star_menu = "" if search else (
+        f'<div class="menu"><button type="button" class="f" id="stars" aria-expanded="false" aria-controls="starlist"><span data-i="stars">{ui["stars"]}</span></button>'
+        f'<div id="starlist" class="drop" hidden><button type="button" class="f" data-min="0" data-i="starsall">{ui["starsall"]}</button>'
+        + "".join(f'<button type="button" class="f" data-min="{k}"><span class="st hot">{"★" * k}</span>{"" if k == 5 else " +"}</button>' for k in (2, 3, 4, 5))
+        + "</div></div>\n")
     empty = "none" if search else "hint"
     updated = datetime.now().strftime("%d.%m.%Y %H:%M")
     return f"""<!doctype html>
@@ -1177,7 +1223,7 @@ def render(items, errors, lang=None, search=None, typed="", movers=(), loading=F
 <button type="button" class="f" data-tab="kr" data-i="kr">{ui["kr"]}</button>
 <button type="button" class="f" data-tab="eu" data-i="eu">{ui["eu"]}</button>
 </div></div>
-</div>
+{star_menu}</div>
 <div id="feed">
 {header}
 <ul class="news" id="list">{''.join(rows)}</ul>
@@ -1190,7 +1236,7 @@ def render(items, errors, lang=None, search=None, typed="", movers=(), loading=F
 </main>
 <div id="say" role="status" hidden></div>
 <script>
-let tab='all',timer,busy=false,pause=0;
+let tab='all',least=0,timer,busy=false,pause=0;
 const SEARCH={'true' if search else 'false'},q=document.getElementById('q'),li=[...document.querySelectorAll('#list li')],rows=[...document.querySelectorAll('#list li,#mov .item')];
 // a heading before the first headline of each day, in the visitor's own time zone
 const days=[];
@@ -1218,11 +1264,11 @@ function f(){{
   if(SEARCH){{none.hidden=li.length>0;return}}
   const s=q.value.trim().toLowerCase();
   li.forEach(e=>{{
-    const here=tab==='all'||e.dataset.r.split(' ').includes(tab);
+    const here=(tab==='all'||e.dataset.r.split(' ').includes(tab))&&+e.dataset.n>=least;
     e.style.display=(here&&e.textContent.toLowerCase().includes(s))?'':'none';
   }});
   days.forEach(x=>{{x.h.hidden=x.items.every(e=>e.style.display==='none')}});
-  none.hidden=li.some(e=>e.style.display!=='none');none.dataset.i=s?'hint':'none';none.textContent=UI[document.documentElement.lang][none.dataset.i];
+  none.hidden=li.some(e=>e.style.display!=='none');none.dataset.i=s?'hint':least?'nostars':'none';none.textContent=UI[document.documentElement.lang][none.dataset.i];
   try{{sessionStorage.setItem('q',q.value)}}catch(e){{}}
 }}
 q.addEventListener('input',()=>{{if((favOn||tab==='mov')&&!SEARCH)showTab('all')}});
@@ -1255,7 +1301,7 @@ function drawFavs(){{
     r.className='item';
     const d=new Date(x.d),a=mk('a','',(x.t||{{}})[l]||x.e),box=document.createElement('div'),meta=mk('div','meta','');
     a.href=x.u;a.target='_blank';a.rel='noopener';if(a.textContent!==x.e)a.title=x.e;
-    meta.append(mk('span','s',x.s));box.append(a,meta);
+    if(x.n){{const st=mk('span','st'+(x.n>3?' hot':''),'\u2605'.repeat(x.n)),i=document.createElement('i');i.textContent='\u2605'.repeat(5-x.n);st.append(i);st.setAttribute('role','img');st.setAttribute('aria-label',x.n+' / 5');meta.append(st)}}meta.append(mk('span','s',x.s));box.append(a,meta);
     r.append(dot(x),mk('span','t',x.d?p(d.getDate())+'.'+p(d.getMonth()+1)+'\\n'+p(d.getHours())+':'+p(d.getMinutes()):''),box);
     return r;
   }}));
@@ -1313,10 +1359,22 @@ function drawChart(box){{
 }}
 let redraw;addEventListener('resize',()=>{{clearTimeout(redraw);redraw=setTimeout(()=>{{if(!mov.hidden)drawCharts()}},120)}});
 const lands=document.getElementById('lands'),landList=document.getElementById('landlist');
+const starBtn=document.getElementById('stars'),starList=document.getElementById('starlist');
+function openStars(on){{if(!starBtn)return;starList.hidden=!on;if(on){{const x=starBtn.getBoundingClientRect().left+200>innerWidth;starList.style.left=x?'auto':'0';starList.style.right=x?'0':'auto'}}starBtn.setAttribute('aria-expanded',on)}}
+function setStars(n){{
+  least=n;try{{localStorage.setItem('mn_stars',n)}}catch(e){{}}
+  starList.querySelectorAll('button').forEach(b=>b.setAttribute('aria-pressed',+b.dataset.min===n));
+  const name=starBtn.firstElementChild;starBtn.setAttribute('aria-pressed',n>0);
+  if(n){{delete name.dataset.i;name.textContent='\u2605'.repeat(n)+(n<5?' +':'')}}else{{name.dataset.i='stars';name.textContent=UI[document.documentElement.lang].stars}}
+}}
+if(starBtn){{
+  starBtn.onclick=()=>{{openLands(false);openStars(starList.hidden)}};
+  starList.querySelectorAll('button').forEach(b=>b.onclick=()=>{{setStars(+b.dataset.min);openStars(false);favOn||tab==='mov'?showTab('all'):(f(),later())}});
+}}
 function openLands(on){{landList.hidden=!on;if(on){{const x=lands.getBoundingClientRect().left+200>innerWidth;landList.style.left=x?'auto':'0';landList.style.right=x?'0':'auto'}}lands.setAttribute('aria-expanded',on)}}
-lands.onclick=()=>openLands(landList.hidden);
-addEventListener('click',e=>{{if(!e.target.closest('.menu'))openLands(false)}});
-addEventListener('keydown',e=>{{if(e.key==='Escape'&&!landList.hidden){{openLands(false);lands.focus()}}}});
+lands.onclick=()=>{{openStars(false);openLands(landList.hidden)}};
+addEventListener('click',e=>{{if(!e.target.closest('.menu')){{openLands(false);openStars(false)}}}});
+addEventListener('keydown',e=>{{if(e.key!=='Escape')return;if(!landList.hidden){{openLands(false);lands.focus()}}if(starBtn&&!starList.hidden){{openStars(false);starBtn.focus()}}}});
 function showTab(k){{
   if(SEARCH&&k==='fav'&&favOn)k='';  // on a company's page the second press closes the favorites
   try{{k&&k!=='all'?sessionStorage.setItem('mn_tab',k):sessionStorage.removeItem('mn_tab')}}catch(e){{}}
@@ -1331,7 +1389,7 @@ function showTab(k){{
 }}
 loadFavs();
 rows.forEach(e=>{{
-  const a=e.querySelector('a'),o=e.querySelector('.orig'),x={{u:a.href,e:o?o.textContent:a.textContent,t:{{}},s:e.querySelector('.s').textContent,d:+e.querySelector('.t').dataset.ts||0}};
+  const a=e.querySelector('a'),o=e.querySelector('.orig'),x={{u:a.href,e:o?o.textContent:a.textContent,t:{{}},s:e.querySelector('.s').textContent,d:+e.querySelector('.t').dataset.ts||0,n:+e.dataset.n||0}};
   for(const n of a.getAttributeNames())if(n.startsWith('data-t-'))x.t[n.slice(7)]=a.getAttribute(n);
   if(favs[x.u])favs[x.u].t={{...favs[x.u].t,...x.t}};  // a translation that arrived later
   e._x=x;e.prepend(dot(x));
@@ -1396,10 +1454,10 @@ function say(text,url){{
 }}
 sayBox.onclick=()=>{{sayBox.hidden=true}};
 async function ring(title,text,url,tag){{
-  if(!('Notification' in window)||Notification.permission!=='granted')return say(text,url);
+  if(!('Notification' in window)||Notification.permission!=='granted')return say(title+'\\n'+text,url);
   const o={{body:text,tag,data:url,lang:cur}},reg=await navigator.serviceWorker?.getRegistration();
   if(reg&&reg.active)return reg.showNotification(title,o);
-  try{{const n=new Notification(title,o);n.onclick=()=>{{open(url,'_blank','noopener');n.close()}}}}catch(e){{say(text,url)}}
+  try{{const n=new Notification(title,o);n.onclick=()=>{{open(url,'_blank','noopener');n.close()}}}}catch(e){{say(title+'\\n'+text,url)}}
 }}
 async function news(){{
   if(!bellAt||location.protocol==='file:')return;
@@ -1411,7 +1469,7 @@ async function news(){{
     for(const x of add){{
       let text=x.tr[cur]||x.e;
       if(cur!=='en'&&!x.tr[cur])try{{const v=VIA[cur],t=v&&!x.tr[v]?await ask([x.e],'en',v):[x.tr[v]||x.e];text=(await ask(t,v||'en',cur))[0]}}catch(e){{}}
-      await ring(UI[cur].big+' \u00b7 '+x.s,text,x.u,x.id);
+      await ring('\u2605'.repeat(x.n)+(x.t.length?' '+x.t.join(', '):'')+' \u00b7 '+x.s,text,x.u,x.id);
     }}
   }}catch(e){{}}
 }}
@@ -1433,6 +1491,7 @@ addEventListener('scroll',later,{{passive:true}});addEventListener('resize',late
 let cur=document.documentElement.lang;
 rows.forEach(e=>{{for(const l of Object.keys(UI)){{const k=known[l+'|'+e._h[2]];if(k&&!e._h[0].hasAttribute('data-t-'+l))put(e,l,k)}}}});
 try{{const s=localStorage.getItem('mn_lang');if(!SEARCH&&s&&UI[s])cur=s}}catch(e){{}}
+if(starBtn)try{{setStars(Math.min(5,Math.max(0,+localStorage.getItem('mn_stars')||0)))}}catch(e){{}}
 setLang(cur);
 let start='all';
 try{{start=sessionStorage.getItem('mn_tab')||'all'}}catch(e){{}}
@@ -1468,6 +1527,7 @@ if(/^https?:/.test(e.notification.data)||e.notification.data==='/')e.waitUntil(c
 
 def alerts_json():
     return json.dumps([{"id": a["id"], "e": a["item"]["title"], "u": a["item"]["link"], "s": ", ".join(a["sites"][:3]),
+                        "n": a["stars"], "t": sorted(symbols_of(a["item"]))[:4],
                         "tr": {c: v for c, v in a["item"].get("tr", {}).items() if v},
                         "d": int(a["item"]["date"].timestamp() * 1000)} for a in ALERTS[:12]], ensure_ascii=False)
 
@@ -1482,6 +1542,8 @@ def search_page(typed, lang):
     if cached and time.time() - cached[0] < 240:
         return cached[1]
     info, items, errors = search_company(typed, LATEST["items"])
+    for it in items:
+        it.setdefault("stars", to_stars(base_points(it)))
     if lang != "en":
         translate_items(items, lang)
     page = render(items, errors, lang, search=info, typed=typed)
@@ -1651,7 +1713,13 @@ def run_site(lang):
             build(lang)
         except Exception as exc:
             print(f"   ! update failed: {type(exc).__name__}: {exc}", flush=True)
-        time.sleep(300)
+        for _ in range(2):     # between the full updates: only look for big news, for the notifications
+            time.sleep(100)
+            try:
+                collect()
+            except Exception as exc:
+                print(f"   ! quick look failed: {type(exc).__name__}: {exc}", flush=True)
+        time.sleep(100)
 
 
 def build(lang=None):
@@ -1669,6 +1737,9 @@ def build(lang=None):
     if movers is not None:    # otherwise keep the previous ones
         LATEST["movers"] = movers
     movers = LATEST.get("movers", [])
+    for m in movers:
+        for it in m["news"]:
+            it.setdefault("stars", to_stars(base_points(it)))
     waiting = "movers" not in LATEST  # no prices yet since the start: do not say "nothing found"
     if first:
         LATEST["page"] = render(items, errors, lang, movers=movers, loading=waiting)
