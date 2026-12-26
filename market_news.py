@@ -93,6 +93,10 @@ SMALL_NEWS = [
     r"\bmorning bid\b|what you need to know|traders react|think twice|in bearish trade|in bullish trade|\bfutures -$|charts and data|side hustle|"
     r"^\S+ (?:falls|climbs) \d+% in",
     r"\b\d+ (?:[\w-]+ )?(?:stories|interviews|predictions|charts|forces|reasons|ways|takeaways|lessons)\b|^\w+ weekly:|\b20\d\d outlook\b",
+    # reviews of the past year, lists, lessons, pages that are not articles
+    r"\bthe year in\b|year of reckoning|\bin 20\d\d as\b|winners and losers|market winners|\bwild year\b|mostly a myth|review finds|"
+    r"reshaped|most-hyped|best-performing|actually works|releases report|surveyed|\bETF$|stock list$|government bonds$|"
+    r"\b(?:KPMG|Deloitte|PwC)\b|\b(?:Warriors|Lakers|NBA|NFL)\b",
     # small economies, unless the sum is in billions (checked below)
     r"^(?!.*(?:billion|trillion|\dbn)).*\b(?:Fiji|Peru|Senegal|Sri Lanka|Malaysia|Kenya|Ghana|Nigeria|Latvia|Lithuania|Estonia|"
     r"Chile|Colombia|Ecuador|Bolivia|Uruguay|Paraguay|Pakistan|Bangladesh|Nepal|Zambia|Uganda|Ethiopia|Tunisia|Morocco|"
@@ -346,9 +350,40 @@ def is_small(title):
     return bool(sums) and max(sums) < 50 and not re.search(r"billion|trillion|\d ?(?:bn|tn|B)\b|hack|exploit", title)
 
 
+# What ties a headline to stocks or crypto: the assets themselves, ...
+ASSET_WORDS = (
+    r"stocks?|shares|shareholders?|equit(?:y|ies)|(?-i:IPOs?|ETFs?|SPAC|M&A)|nasdaq|s&p 500|dow jones|wall st(?:reet)?|kospi|nikkei|"
+    r"hang seng|stoxx|ftse|dax|short[- ]sellers?|buybacks?|dividends?|hedge funds?|crypto\w*|bitcoin|ether(?:eum)?|stablecoins?|"
+    r"tokens?|tokeni[sz]\w+|blockchain|defi|altcoins?|solana|xrp|zcash|"
+    # ... what a company does or what happens to it,
+    r"earnings|profits?|revenues?|sales|guidance|profit warning|to buy|buys|acquires?|acquisition|merger|takeover|buyout|stake|"
+    r"to list|listing|goes public|bankrupt\w*|chapter 11|layoffs|job cuts|recalls?|antitrust|credit rating|valuation|"
+    r"(?-i:CEO|CFO|FDA)|chief executive|drugmaker|chipmakers?|automakers?|carmakers?|chips?|semiconductors?|"
+    # ... and the few big things that move every stock and coin
+    r"(?-i:Fed|FOMC|ECB|BOJ|CPI|OPEC\+?)|federal reserve|interest rates?|rate (?:cuts?|hikes?)|inflation|payrolls|jobless|recession|"
+    r"treasury yields?|bond yields?|tariffs?|trade (?:truce|deal|war)|export (?:curbs?|controls?|ban)|rare earths?|"
+    r"oil prices?|crude|brent|gold prices?|stock market|bull market|bear market|selloff|sell-off")
+# Words above in a headline that is about something else.
+NOT_ASSET = (r"\b(?:Fed Ex|potato chips?|car sales tax|boxing day|christmas (?:shopping|sales)|home sales|house prices?|arms sales?|"
+             r"football|soccer|NBA|NFL|golf|yacht|wine|art (?:sale|market)|museum|tourists?|pope|air defen[cs]e|gas[- ]buffer|interview tip|army knife|corn|wheat|soybeans?|"
+             r"snowstorm|weather|wildfires?|earthquake|shrapnel|protest\w*|election|prison|murder)\b")
+ASSET_RE = re.compile(rf"(?<!\w)(?:{ASSET_WORDS})(?!\w)", re.I)
+NOT_ASSET_RE = re.compile(NOT_ASSET, re.I)
+
+
+# In the crypto sites also what happens to a project, though the headline has no word "crypto".
+PROJECT_RE = re.compile(r"\b(?:hack\w*|exploit\w*|breach|shuts? down|upgrade|mainnet|airdrop|delist\w*|unlock\w*|lawsuit|sues)\b", re.I)
+
+
+def about_assets(title):
+    """True if the headline is about a stock or a coin, or an event big enough to move them all."""
+    if points_of(title) >= 3 or symbols_of({"title": title}):
+        return True
+    return bool(ASSET_RE.search(title)) and not NOT_ASSET_RE.search(title)
+
+
 def worth_showing(title):
-    return not is_small(title) and bool(
-        MARKET_RE.search(title) or REGION_RE["crypto"].search(title) or symbols_of({"title": title}))
+    return not is_small(title) and about_assets(title)
 
 
 def collect():
@@ -361,19 +396,15 @@ def collect():
             errors.append((source, error))
         for it in newest(feed_items, 100):
             it["source"] = site_of(it["source"])
+            it["title"] = re.sub(r" By Reuters$", "", it["title"])
             if it["source"] and it["date"] and it["date"] > oldest and not is_small(it["title"]):
                 it["r"] = regions_of(it["title"], home)
                 items.append(it)
     items = newest(items, 1000)
-    words = [(it["source"], words_of(it["title"])) for it in items]
-
-    def well_covered(i):  # told by three of the sites: important even without market words
-        mine = words[i][1]
-        return len({site for site, w in words if len(mine & w) >= max(3, 0.5 * min(len(mine), len(w)))}) >= 3
-
-    items = [it for i, it in enumerate(items) if worth_showing(it["title"]) or "crypto" in it["r"] or well_covered(i)][:MAX_ITEMS]
+    items = [it for it in items if about_assets(it["title"])
+             or "crypto" in it["r"] and PROJECT_RE.search(it["title"])][:MAX_ITEMS]
     rate(items)
-    return items, errors
+    return [it for it in items if it["stars"] >= MIN_STARS], errors
 
 
 # ---------------------------------------------------------- big news
@@ -383,6 +414,7 @@ def collect():
 ALERT_STARS = 4          # a notification is sent from this many stars
 BANKS = r"(?-i:Fed|ECB|BOJ|BOE|PBOC)\b|Federal Reserve|European Central Bank|Bank of (?:Japan|England|Korea)|People[’']s Bank"
 BIG_NEWS = [
+    (3, r"\btankers?\b.*\b(?:Strait|Hormuz|mines?|on fire|catch fire|attacked|seized)\b"),
     (4, r"\b(?-i:Fed)\b(?: \w+)? (?:cuts?|raises?|hikes?|lifts?|slashes)\b.*\brates?\b|emergency rate (?:cut|hike)"),
     (3, r"\b(?:extends?|extension|agree\w*|signs?|collapses|ends|breaks|suspends?)\b.*\btrade (?:truce|deal|war|agreement|pact)\b|\btrade (?:truce|deal|agreement|pact)\b.*\b(?:extended|signed|collapses|ends|suspended)\b"),
     (3, r"\bTaiwan\b.*\b(?:drills|blockade|invasion)\b|\b(?:drills|blockade|invasion)\b.*\bTaiwan\b"),
@@ -417,9 +449,9 @@ BIG_RES = [(points, re.compile(pattern, re.I)) for points, pattern in BIG_NEWS]
 MAYBE_RE = re.compile(r"\b(?:may|might|could|would|likely|poised|expect\w*|set (?:to|for)|heads? for|on track|ahead of|await\w*|"
                       r"bets?|eyes|at risk|fears?|forecasts?|predicts?|outlook for|analysts?|analysis|if|since|despite|even after)\b", re.I)
 # looks back at a month or a year, or tells a story: nothing new happened
-RECAP_RE = re.compile(r"\b(?:in (?:20\d\d|January|February|March|April|May|June|July|August|September|October|November|December)|"
+RECAP_RE = re.compile(r"%.* in (?:20\d\d|January|February|March|April|May|June|July|August|September|October|November|December)\b|\b(?:"
                       r"(?:annual|yearly) (?:gain|loss|drop|rise)|years? (?:later|ago|of)|went from|the year|inside|meet the|lessons?|"
-                      r"inflows?|outflows?)\b", re.I)
+                      r"flows? to sanctioned)\b", re.I)
 DEAL_RE = re.compile(r"\b(?:to buy|buys|acquires?|to acquire|merger?|takeover|buyout|deal)\b", re.I)
 BILLIONS_RE = re.compile(r"[$\u20ac\u00a3]\s?([\d.]+)\s?(?:billion|bn|B)\b")
 STOP = set("""after amid from with that this over into more than says said will have been were their about first year
@@ -444,14 +476,35 @@ def words_of(title):
 NAMED_RE = re.compile(r"[$\u20ac\u00a3]\s?[\d.,]+\s?(?:billion|bn|B|trillion|tn)\b")
 
 
+# A concrete event about a company, a coin or the economy: enough for 2 stars.
+EVENT_RE = re.compile(
+    r"\b(?:bans?|banned|curbs?|sanctions?|tariffs?|approv\w+|rejects?|clears|finali[sz]es|signs?|signed|fines?|fined|sues?|sued|lawsuit|probes?|"
+    r"charged|indict\w+|acquires?|to buy|sells|sold|merger|takeover|buyout|stake|divests?|deal|wins|contract|commitments?|"
+    r"files for|(?-i:IPO)|listings?|delist\w*|goes public|hack\w*|exploit\w*|breach|theft|shuts? down|to exit|halts?|suspends?|recalls?|"
+    r"cuts|raises|hikes|slashes|lowers|misses|beats|tops|earnings|(?:profits?|revenues?|sales) (?:fall|drop|rise|jump|slump|surge|beat|miss)\w*|"
+    r"lay ?offs|job cuts|resigns?|steps down|ousted|appoints|names new|inflation|(?-i:CPI|GDP)|payrolls|jobless|rate (?:cut|hike)s?|"
+    r"buybacks?|ETFs? (?:draw|see|post|record|shed|lose)\w*|(?:in|out)flows|opens? .* trading|rolls out .* trading|countermeasures|retaliat\w+|"
+    r"ends .* talks|truce|bankrupt\w*|default\w*|credit rating|downgrade[sd]?|outage)\b", re.I)
+# The price moved and the headline tells why.
+CAUSE_RE = re.compile(r"\b(?:rall\w+|surges?|soars?|jumps?|gains?|rises?|falls?|drops?|slides?|sinks?|slumps?|plunges?|tumbles?|retreats?)\b.* (?:as|after|on|amid) ", re.I)
+# Talk about the market, not an event in it.
+TALK_RE = re.compile(r"\b(?:inside|why|tests whether|wants?|favou?rs|defends|explores?|could|may|might|hopes?|era|further behind|got back into|"
+                     r"chase|myth|says [A-Z]\w+[\u2019']s|we don.?t|our stocks|time to|warning sign|headwinds|tips?|drive to|working group|"
+                     r"to recover in|second life|readiness|pay package|lined up|hub by)\b", re.I)
+MIN_STARS = 2            # headlines with fewer stars are not shown
+
+
 def base_points(it):
     """Points of one headline by itself."""
     title = it["title"]
+    if RECAP_RE.search(title):
+        return 0
     points = points_of(title)
-    symbols = symbols_of(it)
-    if not points and (symbols or MACRO_RE.search(title) or NAMED_RE.search(title)):
-        points = 0.5
-    return points
+    if points >= 1.5:
+        return points
+    if not points and TALK_RE.search(title) or not (points or EVENT_RE.search(title) or CAUSE_RE.search(title)):
+        return 0
+    return max(points, 0.5) if about_assets(title) or "crypto" in it.get("r", ()) else 0
 
 
 def to_stars(points):
@@ -1194,7 +1247,7 @@ def render(items, errors, lang=None, search=None, typed="", movers=(), loading=F
     star_menu = "" if search else (
         f'<div class="menu"><button type="button" class="f" id="stars" aria-expanded="false" aria-controls="starlist"><span data-i="stars">{ui["stars"]}</span></button>'
         f'<div id="starlist" class="drop" hidden><button type="button" class="f" data-min="0" data-i="starsall">{ui["starsall"]}</button>'
-        + "".join(f'<button type="button" class="f" data-min="{k}"><span class="st hot">{"★" * k}</span>{"" if k == 5 else " +"}</button>' for k in (2, 3, 4, 5))
+        + "".join(f'<button type="button" class="f" data-min="{k}"><span class="st hot">{"★" * k}</span>{"" if k == 5 else " +"}</button>' for k in (3, 4, 5))
         + "</div></div>\n")
     empty = "none" if search else "hint"
     updated = datetime.now().strftime("%d.%m.%Y %H:%M")
@@ -1491,7 +1544,7 @@ addEventListener('scroll',later,{{passive:true}});addEventListener('resize',late
 let cur=document.documentElement.lang;
 rows.forEach(e=>{{for(const l of Object.keys(UI)){{const k=known[l+'|'+e._h[2]];if(k&&!e._h[0].hasAttribute('data-t-'+l))put(e,l,k)}}}});
 try{{const s=localStorage.getItem('mn_lang');if(!SEARCH&&s&&UI[s])cur=s}}catch(e){{}}
-if(starBtn)try{{setStars(Math.min(5,Math.max(0,+localStorage.getItem('mn_stars')||0)))}}catch(e){{}}
+if(starBtn)try{{setStars((v=>v<3?0:Math.min(5,v))(+localStorage.getItem('mn_stars')||0))}}catch(e){{}}
 setLang(cur);
 let start='all';
 try{{start=sessionStorage.getItem('mn_tab')||'all'}}catch(e){{}}
