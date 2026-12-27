@@ -1042,8 +1042,9 @@ def find_movers(items):
 FONTS = ('<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>'
          '<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Manrope:wght@400..800'
          '&amp;family=Noto+Sans+Armenian:wght@400..800&amp;display=swap">')
-STYLE = """:root{color-scheme:light;--bg:#fff;--ink:#14231a;--mut:#647068;--line:#e4eae4;--hot:#2b6a3f;--green:#85bb65;--pale:#e8f3e1}
-::selection{background:var(--green)}
+STYLE = """:root{color-scheme:light;--bg:#fff;--ink:#14231a;--mut:#647068;--line:#e4eae4;--hot:#2b6a3f;--green:#85bb65;--pale:#e8f3e1;--on:#14231a;--edge:#c3d2c3;--press:#74ab54;--ring:#b4c4b6;--star:#8fae84;--off:#dfe6dc;--big:#3f8f2b;--axis:#9fb0a2;--calm:#8c9b90;--rise:#4f9a3a;--shade:rgba(20,50,30,.15)}
+:root[data-theme=dark]{color-scheme:dark;--bg:#0f1712;--ink:#e6eee7;--mut:#9daba1;--line:#243029;--hot:#a3d384;--pale:#1f2e23;--edge:#3a4a3f;--press:#98cc79;--ring:#566a5b;--star:#7d9a73;--off:#334037;--big:#97d177;--axis:#5d6f62;--calm:#7f9085;--rise:#85bb65;--shade:rgba(0,0,0,.5)}
+::selection{background:var(--green);color:var(--on)}
 *{box-sizing:border-box;min-width:0}[hidden]{display:none!important}
 html{-webkit-text-size-adjust:100%}
 body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Manrope,'Noto Sans Armenian',system-ui,sans-serif;overflow-wrap:break-word}
@@ -1058,14 +1059,14 @@ form,.intro{max-width:760px}
 .brand::before{content:'';display:inline-block;width:13px;height:13px;margin-right:8px;background:var(--green);border-radius:0 60% 50% 60%}
 .brand{font-weight:700;font-size:18px;letter-spacing:-.02em}
 .lang{display:flex;gap:14px;font-size:14px;color:var(--mut)}
-.lang button{padding:0;min-height:44px}#bell{display:flex;align-items:center;gap:6px;margin-right:6px}#bell[aria-pressed=true]{color:var(--ink);font-weight:600}#bell[aria-pressed=true] svg{fill:var(--green)}.lang button[data-l][aria-pressed=true]{color:var(--ink);font-weight:600;text-decoration:underline;text-decoration-color:var(--green);text-decoration-thickness:3px;text-underline-offset:6px}
+.lang button{padding:0;min-height:44px}#bell,#theme{display:flex;align-items:center;gap:6px;margin-right:6px}#bell[aria-pressed=true]{color:var(--ink);font-weight:600}#bell[aria-pressed=true] svg{fill:var(--green)}.lang button[data-l][aria-pressed=true]{color:var(--ink);font-weight:600;text-decoration:underline;text-decoration-color:var(--green);text-decoration-thickness:3px;text-underline-offset:6px}
 h1{font-size:clamp(22px,1.2vw + 18px,34px);line-height:1.25;letter-spacing:-.02em;font-weight:600;margin:36px 0 16px}
 .found h1{display:none}.found form{margin-top:24px}
-form{display:flex;align-items:center;border:1px solid #c3d2c3;border-radius:12px;padding:4px}
+form{display:flex;align-items:center;border:1px solid var(--edge);border-radius:12px;padding:4px}
 form:focus-within{border-color:var(--hot)}
 #q{flex:1;padding:0 16px;min-height:48px;outline:0}
 #q::placeholder{color:var(--mut);opacity:1}
-#go{padding:0 20px;min-height:46px;font-weight:600;background:var(--green);border-radius:9px}#go:hover{background:#74ab54}#go:disabled{background:var(--pale)}
+#go{padding:0 20px;min-height:46px;font-weight:600;background:var(--green);color:var(--on);border-radius:9px}#go:hover{background:var(--press)}#go:disabled{background:var(--pale);color:var(--ink)}
 .bar{display:flex;gap:4px 6px;flex-wrap:wrap;padding-top:12px;margin-left:-12px;font-size:14px}
 .f{display:flex;align-items:center;min-height:40px;padding:0 12px;border-radius:9px;color:var(--mut)}
 .back{display:inline-flex;align-items:center;gap:6px;min-height:44px;margin-top:10px;color:var(--mut);font-size:14px}.back:hover{color:var(--ink)}
@@ -1079,41 +1080,41 @@ form:focus-within{border-color:var(--hot)}
 .item a{line-height:24px;font-weight:500;display:block}.item a:hover{color:var(--hot);text-decoration:underline;text-decoration-color:var(--green);text-decoration-thickness:2px;text-underline-offset:3px}.item a:visited{color:var(--mut)}
 .orig{display:none}
 .dot{width:40px;height:44px;margin:-10px 0 -10px -10px;padding:0;display:grid;place-items:center}
-.dot::before{content:'';width:18px;height:18px;border:2px solid #b4c4b6;border-radius:50%}
+.dot::before{content:'';width:18px;height:18px;border:2px solid var(--ring);border-radius:50%}
 .dot:hover::before{border-color:var(--hot)}
-.dot[aria-pressed=true]::before{background:var(--green);border-color:var(--green);box-shadow:inset 0 0 0 3px #fff}
-#v{gap:7px}.tabs .f{color:var(--ink);font-size:15px;font-weight:600}.tabs .f:hover{background:var(--pale)}.tabs .f[aria-pressed=true]{background:var(--green)}.menu{position:relative}
+.dot[aria-pressed=true]::before{background:var(--green);border-color:var(--green);box-shadow:inset 0 0 0 3px var(--bg)}
+#v{gap:7px}.tabs .f{color:var(--ink);font-size:15px;font-weight:600}.tabs .f:hover{background:var(--pale)}.tabs .f[aria-pressed=true]{background:var(--green);color:var(--on)}.menu{position:relative}
 #lands,#stars{gap:9px}#lands::after,#stars::after{content:'';width:7px;height:7px;border:solid currentColor;border-width:0 2px 2px 0;transform:translateY(-2px) rotate(45deg)}
 #lands[aria-expanded=true]::after,#stars[aria-expanded=true]::after{transform:translateY(2px) rotate(225deg)}
-#landlist,#starlist{position:absolute;z-index:5;top:calc(100% + 6px);right:0;min-width:max(100%,190px);padding:6px;background:var(--bg);border:1px solid #c3d2c3;border-radius:12px;box-shadow:0 10px 28px rgba(20,50,30,.14)}
+#landlist,#starlist{position:absolute;z-index:5;top:calc(100% + 6px);right:0;min-width:max(100%,190px);padding:6px;background:var(--bg);border:1px solid var(--edge);border-radius:12px;box-shadow:0 10px 28px var(--shade)}
 #landlist .f,#starlist .f{width:100%;min-height:44px}
 @media(min-width:561px){#landlist,#starlist{right:auto;left:0}}
 #fav .t,#mov .t{white-space:pre-line}#fav{margin-top:18px;border-top:2px solid var(--green)}
 .meta{display:flex;flex-wrap:wrap;gap:4px 10px;align-items:center;margin-top:4px;font-size:13px;color:var(--mut)}
-.st{color:#8fae84;letter-spacing:1px;font-size:14px;line-height:1.4;white-space:nowrap}.st i{color:#dfe6dc;font-style:normal}.st.hot{color:#3f8f2b}
-#starlist .st{font-size:16px}#starlist .f{white-space:nowrap;text-align:left}#starlist .f[aria-pressed=true] .st{color:var(--ink)}
-#say{position:fixed;z-index:9;left:50%;bottom:max(20px,env(safe-area-inset-bottom));transform:translateX(-50%);width:max-content;max-width:min(92vw,460px);padding:14px 18px;background:var(--bg);border:2px solid var(--green);border-radius:12px;box-shadow:0 10px 28px rgba(20,50,30,.18);font-size:15px;cursor:pointer}#say{white-space:pre-line}#say a{font-weight:600}
+.st{color:var(--star);letter-spacing:1px;font-size:14px;line-height:1.4;white-space:nowrap}.st i{color:var(--off);font-style:normal}.st.hot{color:var(--big)}
+#starlist .st{font-size:16px}#starlist .f{white-space:nowrap;text-align:left}#starlist .f[aria-pressed=true] .st{color:var(--on)}
+#say{position:fixed;z-index:9;left:50%;bottom:max(20px,env(safe-area-inset-bottom));transform:translateX(-50%);width:max-content;max-width:min(92vw,460px);padding:14px 18px;background:var(--bg);border:2px solid var(--green);border-radius:12px;box-shadow:0 10px 28px var(--shade);font-size:15px;cursor:pointer}#say{white-space:pre-line}#say a{font-weight:600}
 .tk,.mc{color:var(--hot);background:var(--pale);border-radius:6px;padding:1px 8px;font-weight:600}
 .intro{color:var(--mut);font-size:14px;margin:20px 0 0}
 .mv{display:flex;flex-direction:column;padding:26px 0 6px;border-bottom:2px solid var(--green)}.mv .item:last-child{border:0}
 .mh{display:flex;justify-content:space-between;gap:16px;align-items:baseline}.mh b{font-size:19px;letter-spacing:-.01em;margin-right:8px}.mh .nm{color:var(--mut);font-size:14px}
 .up{font-size:19px;font-weight:700;color:var(--hot);white-space:nowrap;text-align:right}.up small{display:block;font-size:13px;font-weight:500;color:var(--mut)}
 .ch{position:relative;height:clamp(170px,24vh,240px);margin:8px 0 4px;touch-action:pan-y}.ch svg{display:block;width:100%;height:100%;overflow:visible}
-.ch text{font-size:12px;fill:var(--mut);font-variant-numeric:tabular-nums}.ch .n{font-weight:700;fill:var(--hot);text-anchor:middle}.ch .n.on{fill:var(--ink)}
-.tip{position:absolute;top:0;z-index:2;pointer-events:none;max-width:240px;padding:6px 10px;font-size:13px;line-height:1.4;background:var(--bg);border:1px solid #c3d2c3;border-radius:9px;box-shadow:0 6px 18px rgba(20,50,30,.12)}.tip b{display:block}
-.no{display:inline-grid;place-items:center;width:20px;height:20px;border-radius:50%;border:1.5px solid var(--hot);color:var(--hot);font-size:12px;font-weight:700}.no.on{background:var(--green);border-color:var(--green);color:var(--ink)}
+.ch text{font-size:12px;fill:var(--mut);font-variant-numeric:tabular-nums}.ch .n{font-weight:700;fill:var(--hot);text-anchor:middle}.ch .n.on{fill:var(--on)}
+.tip{position:absolute;top:0;z-index:2;pointer-events:none;max-width:240px;padding:6px 10px;font-size:13px;line-height:1.4;background:var(--bg);border:1px solid var(--edge);border-radius:9px;box-shadow:0 6px 18px var(--shade)}.tip b{display:block}
+.no{display:inline-grid;place-items:center;width:20px;height:20px;border-radius:50%;border:1.5px solid var(--hot);color:var(--hot);font-size:12px;font-weight:700}.no.on{background:var(--green);border-color:var(--green);color:var(--on)}
 .since{color:var(--hot);font-weight:600}
 #none,.nofav{padding:36px 0;color:var(--mut)}
 .err{padding-top:20px;color:var(--mut);font-size:13px}.err summary{cursor:pointer}
 .sub{padding:28px 0 40px;color:var(--mut);font-size:13px}
-@media(max-width:560px){#bell span{display:none}#bell{min-width:32px;justify-content:center}.tabs{gap:4px 2px;margin-left:-9px}.tabs .f{padding:0 9px;font-size:14px}.item{grid-template-columns:34px 46px minmax(0,1fr)}h1{margin-top:24px}}
+@media(max-width:560px){#bell span,#theme span{display:none}#bell,#theme{min-width:32px;justify-content:center;margin-right:0}.tabs{gap:4px 2px;margin-left:-9px}.tabs .f{padding:0 9px;font-size:14px}.item{grid-template-columns:34px 46px minmax(0,1fr)}h1{margin-top:24px}}
 """
 
 
 # Page texts. The page has a switch between the translation language and English.
 UI = {
     "en": {"name": "English", "title": "Market News", "all": "All", "crypto": "Crypto", "mov": "Screener", "movintro": "Stocks and crypto that rose more than 3% in a day and had news. The line turns green at the most likely news.",
-           "othersites": "The 9 chosen sites have no news about this company, so these are from other sites.", "stars": "Stars", "starsall": "All news", "nostars": "No news with this many stars now.", "bell": "Notifications", "bellon": "Notifications are on. News with 4 and 5 stars will appear here while the site is open in the browser.", "belloff": "Notifications are off.", "bellno": "The browser blocks notifications for this site. Allow them in the browser settings. Until then important news will appear on the page itself.", "loadmov": "Loading the prices, this takes about a minute...", "nomov": "No such news right now.", "since": "since the news", "close": "previous close", "ago": "24 hours ago", "h24": "24 h", "lands": "Countries", "us": "USA", "cn": "China", "kr": "Korea",
+           "othersites": "The 9 chosen sites have no news about this company, so these are from other sites.", "stars": "Stars", "starsall": "All news", "nostars": "No news with this many stars now.", "dark": "Dark", "light": "Light", "bell": "Notifications", "bellon": "Notifications are on. News with 4 and 5 stars will appear here while the site is open in the browser.", "belloff": "Notifications are off.", "bellno": "The browser blocks notifications for this site. Allow them in the browser settings. Until then important news will appear on the page itself.", "loadmov": "Loading the prices, this takes about a minute...", "nomov": "No such news right now.", "since": "since the news", "close": "previous close", "ago": "24 hours ago", "h24": "24 h", "lands": "Countries", "us": "USA", "cn": "China", "kr": "Korea",
            "eu": "Europe", "updated": "Updated",
            "count": "headlines", "refresh": "page refreshes every 5 min",
            "ph": "Company or number (e.g. Xunce, 3317, NVDA)", "badge": "Fed & macro", "failed": "Feeds that failed",
@@ -1122,7 +1123,7 @@ UI = {
            "others": "Other matches:", "none": "No news found.",
            "hint": "Not in the current list. Press Search to look for this company's news."},
     "ru": {"name": "Русский", "title": "Новости рынков", "all": "Все", "crypto": "Крипто", "mov": "Скринер", "movintro": "Акции и криптовалюты, которые выросли за день больше чем на 3% и по которым вышли новости. Линия становится зелёной с самой вероятной новости.",
-           "othersites": "На 9 выбранных сайтах нет новостей об этой компании, поэтому показаны другие источники.", "stars": "Звёзды", "starsall": "Все новости", "nostars": "Сейчас нет новостей с таким числом звёзд.", "bell": "Уведомления", "bellon": "Уведомления включены. Новости с 4 и 5 звёздами будут приходить, пока сайт открыт в браузере.", "belloff": "Уведомления выключены.", "bellno": "Браузер блокирует уведомления для этого сайта. Разрешите их в настройках браузера. А пока важные новости будут появляться на самой странице.", "loadmov": "Цены загружаются, это займёт около минуты...", "nomov": "Сейчас таких новостей нет.", "since": "после новости", "close": "прошлое закрытие", "ago": "24 часа назад", "h24": "24 ч", "lands": "Страны", "us": "США", "cn": "Китай", "kr": "Корея",
+           "othersites": "На 9 выбранных сайтах нет новостей об этой компании, поэтому показаны другие источники.", "stars": "Звёзды", "starsall": "Все новости", "nostars": "Сейчас нет новостей с таким числом звёзд.", "dark": "Тёмный фон", "light": "Светлый фон", "bell": "Уведомления", "bellon": "Уведомления включены. Новости с 4 и 5 звёздами будут приходить, пока сайт открыт в браузере.", "belloff": "Уведомления выключены.", "bellno": "Браузер блокирует уведомления для этого сайта. Разрешите их в настройках браузера. А пока важные новости будут появляться на самой странице.", "loadmov": "Цены загружаются, это займёт около минуты...", "nomov": "Сейчас таких новостей нет.", "since": "после новости", "close": "прошлое закрытие", "ago": "24 часа назад", "h24": "24 ч", "lands": "Страны", "us": "США", "cn": "Китай", "kr": "Корея",
            "eu": "Европа", "updated": "Обновлено",
            "count": "новостей", "refresh": "страница обновляется каждые 5 мин",
            "ph": "Компания или номер (например: Xunce, 3317, NVDA)", "badge": "ФРС и макро", "failed": "Не загрузились источники",
@@ -1131,7 +1132,7 @@ UI = {
            "others": "Другие совпадения:", "none": "Новостей не найдено.",
            "hint": "В текущем списке нет. Нажмите «Найти», чтобы найти новости этой компании."},
     "hy": {"name": "Հայերեն", "title": "Շուկայի նորություններ", "all": "Բոլորը", "crypto": "Կրիպտո", "mov": "Սքրիներ", "movintro": "Բաժնետոմսեր և կրիպտո, որոնք մեկ օրում աճել են 3%-ից ավելի և նորություն ունեն։ Գիծը կանաչում է ամենահավանական նորության պահից։",
-           "othersites": "Ընտրված 9 կայքում այս ընկերության մասին նորություն չկա, դրա համար ցույց ենք տալիս այլ աղբյուրներից։", "stars": "Աստղեր", "starsall": "Բոլոր նորությունները", "nostars": "Հիմա այսքան աստղով նորություն չկա։", "bell": "Ծանուցումներ", "bellon": "Ծանուցումները միացված են։ 4 և 5 աստղանի նորությունները կգան, քանի դեռ կայքը բաց է բրաուզերում։", "belloff": "Ծանուցումներն անջատված են։", "bellno": "Բրաուզերն արգելում է այս կայքի ծանուցումները։ Թույլատրիր դրանք բրաուզերի կարգավորումներում։ Մինչ այդ կարևոր նորությունները կհայտնվեն հենց էջի վրա։", "loadmov": "Գները բեռնվում են, մոտ մեկ րոպե սպասիր...", "nomov": "Հիմա այդպիսի նորություն չկա։", "since": "նորությունից հետո", "close": "նախորդ փակումը", "ago": "24 ժամ առաջ", "h24": "24 ժամ", "lands": "Երկրներ", "us": "ԱՄՆ", "cn": "Չինաստան",
+           "othersites": "Ընտրված 9 կայքում այս ընկերության մասին նորություն չկա, դրա համար ցույց ենք տալիս այլ աղբյուրներից։", "stars": "Աստղեր", "starsall": "Բոլոր նորությունները", "nostars": "Հիմա այսքան աստղով նորություն չկա։", "dark": "Մուգ ֆոն", "light": "Բաց ֆոն", "bell": "Ծանուցումներ", "bellon": "Ծանուցումները միացված են։ 4 և 5 աստղանի նորությունները կգան, քանի դեռ կայքը բաց է բրաուզերում։", "belloff": "Ծանուցումներն անջատված են։", "bellno": "Բրաուզերն արգելում է այս կայքի ծանուցումները։ Թույլատրիր դրանք բրաուզերի կարգավորումներում։ Մինչ այդ կարևոր նորությունները կհայտնվեն հենց էջի վրա։", "loadmov": "Գները բեռնվում են, մոտ մեկ րոպե սպասիր...", "nomov": "Հիմա այդպիսի նորություն չկա։", "since": "նորությունից հետո", "close": "նախորդ փակումը", "ago": "24 ժամ առաջ", "h24": "24 ժամ", "lands": "Երկրներ", "us": "ԱՄՆ", "cn": "Չինաստան",
            "kr": "Կորեա", "eu": "Եվրոպա", "updated": "Թարմացվել է",
            "count": "նորություն", "refresh": "էջը թարմանում է 5 րոպեն մեկ",
            "ph": "Ընկերություն կամ համար (օր.՝ Xunce, 3317, NVDA)", "badge": "Fed և մակրո", "failed": "Չբեռնված աղբյուրներ",
@@ -1255,10 +1256,12 @@ def render(items, errors, lang=None, search=None, typed="", movers=(), loading=F
 <html lang="{html.escape(lang, quote=True)}"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="refresh" content="{20 if loading else 300}">
+<meta name="theme-color" content="#ffffff">
 <title>{ui["title"]}</title>
+<script>try{{if(localStorage.getItem('mn_theme')==='dark')document.documentElement.dataset.theme='dark'}}catch(e){{}}</script>
 {FONTS}<style>{STYLE}</style></head><body{' class="found"' if search else ""}>
 <header><div class="in">
-<div class="top"><a class="brand" href="/">manchmake</a><div class="lang"><button type="button" id="bell" aria-pressed="false" title="{ui["bell"]}"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9a6 6 0 0 1 12 0c0 6 2.5 7 2.5 7h-17S6 15 6 9M10 20a2.2 2.2 0 0 0 4 0"/></svg><span data-i="bell">{ui["bell"]}</span></button>{buttons}</div></div>
+<div class="top"><a class="brand" href="/">manchmake</a><div class="lang"><button type="button" id="theme" title="{ui["dark"]}"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d=""/></svg><span data-i="dark">{ui["dark"]}</span></button><button type="button" id="bell" aria-pressed="false" title="{ui["bell"]}"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9a6 6 0 0 1 12 0c0 6 2.5 7 2.5 7h-17S6 15 6 9M10 20a2.2 2.2 0 0 0 4 0"/></svg><span data-i="bell">{ui["bell"]}</span></button>{buttons}</div></div>
 <h1 data-i="title">{ui["title"]}</h1>
 <form id="s"><input id="q" type="search" maxlength="80" autocomplete="off" value="{html.escape(typed, quote=True)}" placeholder="{ui["ph"]}" aria-label="{ui["ph"]}"><button id="go" data-i="go">{ui["go"]}</button></form>
 </div></header>
@@ -1367,7 +1370,7 @@ function drawCharts(){{mov.querySelectorAll('.ch').forEach(drawChart)}}
 function drawChart(box){{
   const c=box._c||(box._c=JSON.parse(box.dataset.c)),T=UI[document.documentElement.lang],W=box.clientWidth,H=box.clientHeight,last=c.p.length-1;
   if(!W)return;
-  const NS='http://www.w3.org/2000/svg',svg=document.createElementNS(NS,'svg'),mk=(tag,at,text)=>{{const e=document.createElementNS(NS,tag);for(const k in at)e.setAttribute(k,at[k]);if(text!=null)e.textContent=text;svg.append(e);return e}};
+  const NS='http://www.w3.org/2000/svg',svg=document.createElementNS(NS,'svg'),mk=(tag,at,text)=>{{const e=document.createElementNS(NS,tag);for(const k in at)/^var/.test(at[k])?e.style[k]=at[k]:e.setAttribute(k,at[k]);if(text!=null)e.textContent=text;svg.append(e);return e}};
   const money=v=>c.cur+v.toLocaleString('en-US',{{minimumFractionDigits:c.dec,maximumFractionDigits:c.dec}}),pct=v=>(v>=c.ref?'+':'\u2212')+Math.abs((v/c.ref-1)*100).toFixed(1)+'%';
   const X=i=>5+i/last*(W-10);
   // marks closer than their own width go to separate rows
@@ -1377,26 +1380,26 @@ function drawChart(box){{
   const path=(a,b)=>{{let d='';for(let i=a;i<=b;i++)d+=(i>a?'L':'M')+X(i).toFixed(1)+' '+Y(c.p[i]).toFixed(1);return d}};
   svg.setAttribute('role','img');svg.setAttribute('aria-label',money(c.p[last])+', '+pct(c.p[last]));
   c.days.forEach(([i,day],k)=>{{
-    if(i)mk('line',{{x1:X(i),x2:X(i),y1:top,y2:bottom,stroke:'#e4eae4'}});
+    if(i)mk('line',{{x1:X(i),x2:X(i),y1:top,y2:bottom,stroke:'var(--line)'}});
     const next=k+1<c.days.length?X(c.days[k+1][0]):W;if(next-X(i)>40)mk('text',{{x:X(i)+(i?4:0),y:H-6}},day);
   }});
-  mk('line',{{x1:0,x2:W,y1:Y(c.ref),y2:Y(c.ref),stroke:'#9fb0a2','stroke-dasharray':'3 4'}});
+  mk('line',{{x1:0,x2:W,y1:Y(c.ref),y2:Y(c.ref),stroke:'var(--axis)','stroke-dasharray':'3 4'}});
   const from=c.n[c.main],line={{fill:'none','stroke-width':2,'stroke-linejoin':'round','stroke-linecap':'round'}};
-  mk('path',{{...line,d:path(0,from),stroke:'#8c9b90'}});mk('path',{{...line,d:path(from,last),stroke:'#4f9a3a'}});
+  mk('path',{{...line,d:path(0,from),stroke:'var(--calm)'}});mk('path',{{...line,d:path(from,last),stroke:'var(--rise)'}});
   // the name of the dashed line goes where the price does not cross it
-  const name=mk('text',{{stroke:'#fff','stroke-width':4,'paint-order':'stroke'}},(c.coin?T.ago:T.close)+' '+money(c.ref));
+  const name=mk('text',{{stroke:'var(--bg)','stroke-width':4,'paint-order':'stroke'}},(c.coin?T.ago:T.close)+' '+money(c.ref));
   box.replaceChildren(svg);const long=name.getComputedTextLength()+8,y0=Y(c.ref);
   const free=([right,dy])=>c.p.every((p,i)=>(right?X(i)<W-long:X(i)>long)||Y(p)<y0+dy-14||Y(p)>y0+dy+4)&&y0+dy<bottom+2;
   const [right,dy]=[[1,-6],[0,-6],[1,15],[0,15]].find(free)||[0,15];
   name.setAttribute('x',right?W-2:2);name.setAttribute('y',y0+dy);name.setAttribute('text-anchor',right?'end':'start');
   c.n.forEach((i,k)=>{{
     const on=k===c.main,x=spots[k],y=11+24*row[k];
-    mk('line',{{x1:x,x2:X(i),y1:y+10,y2:Y(c.p[i]),stroke:on?'#4f9a3a':'#9fb0a2'}});
-    mk('circle',{{cx:X(i),cy:Y(c.p[i]),r:4,fill:on?'#4f9a3a':'#8c9b90',stroke:'#fff','stroke-width':2}});
-    mk('circle',{{cx:x,cy:y,r:10,fill:on?'#85bb65':'#fff',stroke:on?'#85bb65':'#2b6a3f','stroke-width':1.5}});
+    mk('line',{{x1:x,x2:X(i),y1:y+10,y2:Y(c.p[i]),stroke:on?'var(--rise)':'var(--axis)'}});
+    mk('circle',{{cx:X(i),cy:Y(c.p[i]),r:4,fill:on?'var(--rise)':'var(--calm)',stroke:'var(--bg)','stroke-width':2}});
+    mk('circle',{{cx:x,cy:y,r:10,fill:on?'var(--green)':'var(--bg)',stroke:on?'var(--green)':'var(--hot)','stroke-width':1.5}});
     mk('text',{{x,y:y+4.5,class:'n'+(on?' on':'')}},k+1);
   }});
-  const cross=mk('line',{{y1:top,y2:bottom,stroke:'#14231a','stroke-width':1,visibility:'hidden'}}),spot=mk('circle',{{r:4,fill:'#14231a',stroke:'#fff','stroke-width':2,visibility:'hidden'}});
+  const cross=mk('line',{{y1:top,y2:bottom,stroke:'var(--ink)','stroke-width':1,visibility:'hidden'}}),spot=mk('circle',{{r:4,fill:'var(--ink)',stroke:'var(--bg)','stroke-width':2,visibility:'hidden'}});
   const tip=document.createElement('div');tip.className='tip';tip.hidden=true;box.replaceChildren(svg,tip);
   const heads=[...box.nextElementSibling.querySelectorAll('.item a')];
   const show=e=>{{
@@ -1454,12 +1457,23 @@ addEventListener('storage',e=>{{if(e.key==='mn_favs'){{loadFavs();favOn?drawFavs
 // language switch: the page holds both the translated and the original headlines
 const UI={ui_json},btns=[...document.querySelectorAll('.lang button[data-l]')];
 rows.forEach(e=>{{const a=e.querySelector('a'),o=e.querySelector('.orig');e._h=[a,o,o?o.textContent:a.textContent]}});
+// dark or light background; the button names the look it switches to
+const themeBtn=document.getElementById('theme');
+function paintTheme(){{
+  const dark=document.documentElement.dataset.theme==='dark',name=themeBtn.querySelector('span');
+  name.dataset.i=dark?'light':'dark';name.textContent=themeBtn.title=UI[document.documentElement.lang][name.dataset.i];
+  themeBtn.querySelector('path').setAttribute('d',dark?'M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8M12 2v2M12 20v2M2 12h2M20 12h2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4':'M20.5 14.5A8.5 8.5 0 0 1 9.5 3.5a8.5 8.5 0 1 0 11 11z');
+  document.querySelector('meta[name=theme-color]').content=dark?'#0f1712':'#ffffff';
+}}
+function setTheme(dark){{if(dark)document.documentElement.dataset.theme='dark';else delete document.documentElement.dataset.theme;paintTheme()}}
+themeBtn.onclick=()=>{{const dark=document.documentElement.dataset.theme!=='dark';setTheme(dark);try{{localStorage.setItem('mn_theme',dark?'dark':'light')}}catch(e){{}}}};
+addEventListener('storage',e=>{{if(e.key==='mn_theme')setTheme(e.newValue==='dark')}});
 function setLang(l){{
   const t=UI[l];
   document.documentElement.lang=l;document.title=t.title;q.placeholder=innerWidth<560?'Xunce, 3317, NVDA':t.ph;
   document.querySelectorAll('[data-i]').forEach(e=>{{e.textContent=t[e.dataset.i]}});
   rows.forEach(e=>{{const [a,o,en]=e._h,tr=a.getAttribute('data-t-'+l);a.textContent=tr||en;a.title=tr?en:'';if(o)o.hidden=!tr}});
-  q.setAttribute('aria-label',t.ph);nameDays(l);favOn?drawFavs():paintDots();
+  q.setAttribute('aria-label',t.ph);nameDays(l);paintTheme();favOn?drawFavs():paintDots();
   btns.forEach(b=>b.setAttribute('aria-pressed',b.dataset.l===l));later();
 }}
 // headlines the server could not translate are translated here, only those near the screen
@@ -1612,6 +1626,7 @@ WAIT_PAGE = """<!doctype html><html><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="refresh" content="%d"><title>Market News</title></head>
 <body style="margin:0;min-height:100vh;font:16px/1.8 system-ui,sans-serif;text-align:center;padding:30vh 16px 0;box-sizing:border-box;color:#161616;background:#fff">
+<script>try{if(localStorage.getItem('mn_theme')==='dark'){document.body.style.background='#0f1712';document.body.style.color='#e6eee7'}}catch(e){}</script>
 <p>%s</p></body></html>"""
 LOADING = WAIT_PAGE % (4, "Նորությունները բեռնվում են...<br>Новости загружаются...<br>Loading the news...")
 BUSY = WAIT_PAGE % (30, "Շատ որոնումներ կան, մի քիչ սպասիր։<br>Слишком много запросов, подождите немного."
